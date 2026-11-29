@@ -3,7 +3,10 @@
 What changed in each skram release, for someone running the binary. Versions
 follow semver.
 
-## [Unreleased]
+## [0.24.1] — 2026-11-29
+
+- The README and the docs index are rewritten: they open on the TUI recording and tour Skram by the problem each feature solves, with real commands and their output, and point to the walkthroughs on skramstudios.com that pair Skram with Skram Vault, Skram Tunnel and Skram Chat.
+- A new recording, `docs/tui.gif`, shows `skram tui`: a running job and its log, a target launched from the Launch tab, and a hold in the Queue tab.
 
 ## [0.24.0] — 2026-11-27
 
