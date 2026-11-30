@@ -3,6 +3,149 @@
 What changed in each skram release, for someone running the binary. Versions
 follow semver.
 
+## [Unreleased]
+
+## [0.25.0] — 2026-11-29
+
+Skram now keeps a machine's disk clear by itself. The reaper cleans the whole
+Docker engine instead of a list of repositories, a new `skram maintain` job
+does the full clean-up from inside the queue, and a machine that is getting
+low cleans up before your job instead of failing it. A runner cleans up by its
+own configuration.
+
+What changes on upgrade:
+
+- Take `reaper.image_repos`, `tag_pattern`, `tag_patterns`, `keep_tags` and
+  `builders` out of your config before you upgrade. A config that still has
+  one fails to load, and the error names the key and what replaces it
+  (`unused_after` and `keep`; nothing replaces `builders`, since every running
+  builder is pruned). `skram reap --keep`, `--images-only` and `--cache-only`
+  are refused the same way.
+- `skram reap` now removes every image no container uses once it has been on
+  the machine longer than `reaper.unused_after` (default 24h), whatever its
+  repository or tag. List the images that must stay under `reaper.keep`, and
+  run `skram reap --dry-run` to see what would go.
+- The reap also removes unused anonymous volumes and prunes unused images
+  inside running KinD nodes. `reaper.volumes: off` and `reaper.kind: off` skip
+  them. Named volumes are never touched.
+- A runner reaps by its own `reaper:` section. The `keep:` in your config no
+  longer protects an image on a runner: put it in the runner's own config.
+- The soft floors are on by default. A job that finds less than 25GB free on
+  the disk Skram uses (30GB inside the Docker engine, for a project that uses
+  Docker) waits for one maintenance job first. Set `preflight.reap_below: 0`
+  or `preflight.docker_reap_below: 0` to turn one off.
+- `skram prune` now also holds job history to `retention.max_size` (default
+  10GB), so the first prune after the upgrade may remove more than before.
+  `max_size: 0` keeps the age rules only.
+- The agent guard now blocks raw Docker clean-up commands. Add a `guard.allow`
+  pattern for one an agent should still run.
+
+### New
+
+- **`skram maintain` queues one maintenance job.** It reaps the Docker engine,
+  then prunes job history to the `retention:` budget. It waits for and holds
+  every lane of a project whose `tools:` names `docker`, and leaves other
+  lanes running. While one is pending, `skram maintain` returns it instead of
+  queueing another; `--dry-run` prints what it would remove. `skram doctor`
+  shows when maintenance last ran and what it freed.
+
+- **A machine that is getting full cleans up before your job.** When free
+  space on the disk Skram uses is under `preflight.reap_below` (default 25GB),
+  or the Docker engine's storage is under `preflight.docker_reap_below`
+  (default 30GB) for a project that uses Docker, the job waits for one
+  maintenance job queued ahead of it and then runs, whatever the figure is by
+  then. The job's log says `waited for maintenance <job> (<time>)` and
+  `skram explain` names that job. A job is not sent behind a second
+  maintenance job when one for that machine finished in the last 30 minutes.
+  `0` turns a soft floor off, and `SKRAM_REAP_DISABLE=1` turns both off. Below
+  `min_free_disk` and `docker_min_free` nothing changes: the job fails as
+  `disk_full`.
+
+- **Maintenance on a runner.** `skram maintain --runner <name>` queues a
+  maintenance job for a runner: it holds the Docker resources on that runner's
+  lanes and their leases there, so a job here on the same resource runs beside
+  it. `--dry-run` asks the runner for its own dry run. A job sent to a runner
+  whose disk is under the soft floor waits for one maintenance job on that
+  runner before anything is sent, as a job here does.
+
+- **`disposable_images:` and `skram reap --image`.** A project can list
+  `disposable_images:` (`repository:tag` globs) in its config: after a job of
+  that project succeeds, those images are removed on the machine that ran it,
+  whatever their age, unless a container uses one or the reap's `keep:`
+  matches it (on a runner, the runner's own `keep:`). `skram reap --image
+  <glob>` (repeatable, also with `--runner`) does the same now, with
+  `--dry-run` to preview. The reap's log marks each image removed as
+  `disposable`, `--image` or `aged`.
+
+- **`retention:` and `skram prune --max-size`.** `skram prune` keeps job
+  history under a size budget. A new `retention:` block in the config sets
+  `max_size` (default 10GB, `0` for none), `older_than` and `keep_failed`;
+  `skram prune --max-size` overrides it for one run. Past the age cutoffs, the
+  oldest completed jobs are removed first, then the oldest failed ones, until
+  the rest fit. Running jobs and jobs still in the queue are never removed.
+
+- **A local registry is pruned by `skram maintain`.** For a registry container
+  running on the same machine, it keeps the newest `reaper.registry.keep`
+  images per repository (default 3), deletes the rest, and runs the registry's
+  own garbage collection without `--delete-untagged`. It waits while a process
+  named in `reaper.registry.skip_while` (default `Runner.Worker`) runs, and
+  never contacts a registry it did not find running locally. A registry tag
+  whose build time is stamped at the epoch is kept. A manual `skram reap`
+  leaves registries alone, because it runs outside the queue. `skram doctor`
+  names a local registry that has deleting turned off.
+
+- **The image store is shown.** `skram doctor` and `skram runner check` show
+  which image store a Docker engine uses (`containerd` or `classic`), and
+  `skram runner list` has a `STORE` column. A classic store is information,
+  with the steps to switch to containerd; it never fails a job.
+
+### Changed
+
+- **`skram reap` cleans the whole Docker engine.** It removes every image that
+  no container uses and that has been here longer than `reaper.unused_after`
+  (default 24h, counted from when it was built, pulled or last tagged),
+  whatever its tag, except images matching `reaper.keep`. Its log names the
+  image store and how much disk the images freed, and `--dry-run` lists each
+  image with its age. An image built reproducibly (build time stamped at the
+  epoch) whose last pull or tag time cannot be read is kept.
+
+- **The build cache of every running builder is pruned.** `skram reap` prunes
+  each running buildx builder, not a configured list: first cache unused for
+  longer than `reaper.unused_after`, then down to `reaper.cache_budget`
+  (default 20GB) per builder. Its log names what each builder pruned and how
+  much the cache step freed.
+
+- **Anonymous volumes and KinD node images are reaped too.** `skram reap`
+  removes unused anonymous Docker volumes (named volumes are never touched)
+  and prunes unused images inside running KinD nodes. Set
+  `reaper.volumes: off` or `reaper.kind: off` to skip either. The volumes step
+  is skipped on a Docker older than 23.0, where it would also remove named
+  volumes.
+
+- **A runner reaps by its own `reaper:` section.** `skram reap --runner`, the
+  reap after a job sent there, and maintenance all read the runner's own Skram
+  config (the defaults when it has none), and the reap's first line says
+  which. The sending machine's `reaper:` section only decides whether a sent
+  job reaps afterwards, and `enabled: false` in the runner's own section turns
+  that reap off there too. A runner whose own `reaper:` section cannot be read
+  or is invalid refuses to reap, with one line naming the file and the error,
+  instead of reaping with an empty `keep:`.
+
+- **The agent guard blocks raw Docker clean-up.** `docker system prune`,
+  `image prune`, `builder prune`, `volume prune`, `rmi` and the like are
+  blocked with a message pointing at `skram maintain`; `skram explain` and the
+  agent rules send a `disk_full` job there too. `guard.allow` still lets a
+  command through.
+
+### Removed
+
+- `reaper.image_repos`, `tag_pattern`, `tag_patterns` and `keep_tags`. A
+  config that still has one fails to load and names `unused_after` and `keep`
+  as the replacement; `skram reap --keep` and `--images-only` are refused the
+  same way.
+- `reaper.builders` (a config that still has it fails to load) and
+  `skram reap --cache-only`.
+
 ## [0.24.1] — 2026-11-29
 
 - The README and the docs index are rewritten: they open on the TUI recording and tour Skram by the problem each feature solves, with real commands and their output, and point to the walkthroughs on skramstudios.com that pair Skram with Skram Vault, Skram Tunnel and Skram Chat.

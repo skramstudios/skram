@@ -449,7 +449,9 @@ A `disk_full` job usually never started: the
 `preflight.min_free_disk` (default 5GB) on the machine it would have run on,
 named in `reason_detail` with the space measured and the floor. Nothing was
 recorded in the ledger for it. Free space on that machine, then run it
-again; re-queueing it before then fails it the same way. When the
+again; re-queueing it before then fails it the same way. `skram maintain`
+is the queued clean-up (`skram maintain --runner <name>` for a runner;
+`--dry-run` previews); the guard blocks a raw `docker prune`. When the
 [`reaper:`](config.md#reaper) block is on, Skram has already reaped once
 there before failing the job, and `reason_detail` ends with `a reap was
 tried first` and what it freed: what is left is not the reaper's to remove
@@ -466,8 +468,8 @@ When `reason_detail` says **the Docker engine's storage**, it is the disk
 inside Docker Desktop or OrbStack that is short, against
 `preflight.docker_min_free` (default 10GB), whatever the host disk shows.
 Free space inside the engine: take down a local cluster that holds images
-and volumes (a `cluster-down` target, if the project has one), remove images
-and build cache (`skram reap --dry-run` shows what the reaper would remove),
+and volumes (a `cluster-down` target, if the project has one), run
+`skram maintain` (`skram maintain --dry-run` shows what it would remove),
 or raise the engine's disk limit in its settings.
 
 ### The Docker engine is down
@@ -488,37 +490,61 @@ that the engine stopped answering (`Cannot connect to the Docker daemon`,
 `Docker Desktop is unable to start`), and `reason_detail` is that line. The
 fix is the same. Neither reason says anything about the code.
 
-Two commands reclaim space, and neither is automatic on its own.
+Two commands reclaim space, and neither is automatic on its own;
+`skram maintain` queues both as one job.
 
 **Old jobs.** Each job keeps three files forever until something removes
 them. `skram prune` removes job directories older than a cutoff — 30 days for
-completed jobs, 90 days for failed and killed ones by default. Running jobs
-and jobs still referenced by the queue are never removed, and neither is a
-directory with no `status.json`.
+completed jobs, 90 days for failed and killed ones by default — and then, when
+all job directories together are still over a size budget (10GB by default),
+the oldest completed jobs and then the oldest failed ones until they fit; see
+[`retention:`](config.md#retention). Running jobs and jobs still referenced by
+the queue are never removed, and neither is a directory with no `status.json`
+(it counts toward the size).
 
 ```bash
 skram prune --dry-run
 skram prune --older-than 720h --keep-failed 2160h
+skram prune --max-size 5GB
 ```
 
-**Docker images and build cache.** `skram reap` removes timestamped image
-tags beyond a keep count and prunes build caches to a budget, on the host
-Docker daemon only: registries, cluster runtimes, and volumes are never
-touched. Named tags never match the pattern and are never removed.
+**Docker images and build cache.** `skram reap` removes every image no
+container uses that is older than `reaper.unused_after` (24h by default),
+whatever its tag, then prunes the build cache of every running builder by age and to a cap, on the host Docker
+engine only: cluster runtimes and volumes are never touched. Images matching
+`reaper.keep` stay.
 
 ```bash
 skram reap --dry-run
-skram reap --cache-only --cache-budget 20GB
+skram reap --cache-budget 20GB
 skram reap --runner mini --dry-run
 ```
 
-It reads the [`reaper:` section of the config](config.md) for which
-repositories are eligible and what the budgets are; the flags override it for
-one run. If `reaper.after_targets` is configured, a reap also runs inside a
+It reads the [`reaper:` section of the config](config.md) for the age, the
+keep list and the budgets; `--dry-run` and `--cache-budget`
+change one run. If `reaper.after_targets` is configured, a reap also runs inside a
 matching job after it succeeds; `SKRAM_REAP_DISABLE=1` skips that automatic
 pass and leaves `skram reap` alone. `--runner <name>` reaps a
-[runner](runners.md#reaping-a-runners-docker) instead, with this machine's
-`reaper:` section; a matching job sent to a runner reaps there.
+[runner](runners.md#reaping-a-runners-docker) instead, by the `reaper:`
+section of the runner's own config; a matching job sent to a runner reaps
+there the same way.
+
+**Both, as one queued job.** `skram maintain` queues a maintenance job that
+runs the reap, then the prune to the `retention:` budget. It waits for the
+jobs running in every lane of a project whose `tools:` names `docker`, holds
+those lanes and their resources until it ends, and leaves other lanes
+running, so a clean-up never lands between a build and the job that uses
+its image. It shows as `maintain` in `skram status`, `queue list`, `wait`,
+`explain`, `logs` and the TUI. While one is pending, `skram maintain`
+returns it (`"reused": true` under `--json`) rather than queueing another,
+so a nightly schedule never stacks them. `--dry-run` prints what both steps
+would remove now and queues nothing. `skram doctor` shows when it last ran
+on this machine and what it freed.
+
+```bash
+skram maintain --dry-run
+skram maintain --json
+```
 
 ## Environment variables
 

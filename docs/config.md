@@ -4,7 +4,7 @@ Skram reads one YAML file. This page lists every key it accepts, the default
 it uses when the key is absent, and what changes when you set it.
 
 The file is shared with the rest of the family: Skram reads `projects:`,
-`workflows:`, `reaper:`, `preflight:`, `repos:`, `logs_dir:`, and
+`workflows:`, `reaper:`, `preflight:`, `retention:`, `repos:`, `logs_dir:`, and
 `queue_dir:`, and ignores every other top-level block except the removed ones
 at the end of this page. Only `projects:` is required.
 
@@ -13,6 +13,7 @@ at the end of this page. Only `projects:` is required.
 - [`workflows:`](#workflows)
 - [`reaper:`](#reaper)
 - [`preflight:`](#preflight)
+- [`retention:`](#retention)
 - [`repos:`](#repos)
 - [`logs_dir:` and `queue_dir:`](#logs_dir-and-queue_dir)
 - [Blocks another product owns](#blocks-another-product-owns)
@@ -657,7 +658,8 @@ The guard is a shell hook. It reads a command an agent is about to run and
 blocks the ones that would bypass the queue: a project's ops script anywhere
 (unless the target is ephemeral), a `make`, `task`, or `just` target of a
 project that applies where the command runs and is backed by that file, and
-`kubectl` mutations, `docker build`, and `compose up`/`down` anywhere. It
+`kubectl` mutations, `docker build`, `compose up`/`down`, and Docker
+clean-up (`prune`, `rmi`; use `skram maintain`) anywhere. It
 fails open: anything it cannot judge is allowed.
 
 ```yaml
@@ -807,73 +809,118 @@ the first failing step's.
 
 ## `reaper:`
 
-Repeated image builds fill the Docker disk. The reaper removes old image tags
-(timestamp tags unless you say otherwise) and prunes build caches to a budget.
-It touches the Docker daemon on this machine only: no registry, no cluster
-runtime, no volume.
+Repeated image builds fill the Docker disk. The reaper cleans the machine's
+whole Docker engine: it removes every image no container uses once it is old
+enough, whatever its tag, then prunes the build cache of every running builder by age and down to a cap. It touches the
+Docker engine on this machine only: no cluster runtime, no volume.
 
 ```yaml
 reaper:
   enabled: true
-  keep_tags: 2
-  tag_patterns:
-    - '^\d{8}-\d{6}$'
-    - '^(s\d+|sweep|local)-'
+  unused_after: 24h
   keep:
     - 'localhost:6001/*:release-*'
   cache_budget: 20GB
-  image_repos:
-    - 'localhost:6001/*'
-  builders:
-    - multiarch
+  volumes: anonymous
+  kind: prune
   after_targets:
     - 'my-app/build*'
   timeout: 5m
+  registry:
+    keep: 3
+    skip_while: [Runner.Worker]
 ```
 
 | Key | Default | What it does |
 | --- | --- | --- |
 | `enabled:` | `false` | turns on the automatic reaps: after a job matching `after_targets:`, and once before a job fails its [preflight](#preflight) on disk. It does not gate the command: `skram reap` runs either way |
-| `keep_tags:` | `2` | how many tags to keep per tag pattern in each image repository, newest first by the image's creation time (not the tag text) |
-| `tag_patterns:` | `['^\d{8}-\d{6}$']` | a list of regular expressions; a tag that matches one is eligible, and each pattern keeps its own newest `keep_tags:` (see below the table). The default matches timestamp tags such as `20260921-143005`, so `latest` and version tags are never removed |
-| `tag_pattern:` | unset | the older single-pattern key, read as a one-item `tag_patterns:`. Setting both keys is a config error |
-| `keep:` | empty | `repository:tag` glob patterns (for example `localhost:6001/*:release-*`) that are never removed, whatever group they fall in. A kept image does not use up a `keep_tags:` slot |
-| `image_repos:` | empty | glob patterns for the image repositories to look at, matched against the repository name as `docker image ls` prints it; `*` never crosses a `/`, so `localhost:6001/*` does not match a local-only `skram-e2e-app`, which needs its own `skram-e2e-*`. Nothing is reaped until this is set |
-| `cache_budget:` | `20GB` | the build cache each builder is pruned down to |
-| `builders:` | empty | extra buildx builders to prune besides the default one, which is always pruned. A builder that is not present is skipped |
-| `after_targets:` | empty | `project/target` glob patterns. After a job whose project and target match one, and only when it succeeded, a reap runs inside that job |
-| `timeout:` | `5m` | the budget an automatic reap runs its whole pass under, and the per-call cap on every destructive docker call it makes (`rmi`, and the image/builder/buildx prunes — a big removal or a cache prune down to budget can legitimately take a while). A read-only call (`image ls`, `buildx inspect`, `system df`) is capped at a shorter, fixed 30s instead, so a wedged Docker daemon is killed rather than left to hang the job's lane. A `system df` past its cap only skips the disk usage report. On any other expiry the reap logs which step timed out and stops there, and the job's own exit code is unchanged |
+| `unused_after:` | `24h` | an image that no container uses, running or stopped, and that has been here longer than this, is removed, whatever its tag (a branch or lane tag, a timestamp, `latest`). A duration such as `12h` or `72h`, above zero. Age counts from when the image was built, pulled, or last tagged here, whichever is later, so a reproducible build stamped 1970 is as young as the day it arrived. An image exactly this old stays: it must be strictly older |
+| `keep:` | empty | `repository:tag` glob patterns (for example `localhost:6001/*:release-*`) that are never removed. `*` never crosses a `/`. An image with several tags is kept when any one of them matches |
+| `cache_budget:` | `20GB` | the cap on each running builder's build cache. Each builder is first pruned of cache unused for longer than `unused_after:`, then down to this size |
+| `volumes:` | `anonymous` | `anonymous` removes volumes that no container, running or stopped, uses and that Docker created without a name; named volumes are never removed. The step is skipped, with a log line, on a Docker older than 23.0 (or one whose version cannot be read), whose volume prune also removes named volumes. `off` skips the step. `--dry-run` lists the candidates |
+| `kind:` | `prune` | `prune` runs `crictl rmi --prune` inside each running KinD node (a container of the `kindest/node` image), removing the images no pod there uses; a node whose prune fails is logged and the rest go on. `off` skips the step. `--dry-run` only counts each node's images |
+| `after_targets:` | empty | `project/target` glob patterns. After a job whose project and target match one, and only when it succeeded, a reap runs inside that job. A project's [`disposable_images:`](#disposable-images) are removed after a successful job whether or not it matches |
+| `registry:` | `keep: 3`, `skip_while: [Runner.Worker]` | retention for a registry container running on this machine, below |
+| `timeout:` | `5m` | the budget an automatic reap runs its whole pass under, and the per-call cap on every destructive docker call it makes (`rmi` and the builder/buildx prunes — a big removal or a cache prune down to budget can legitimately take a while). A read-only call (`image ls`, `ps`, `inspect`, `buildx inspect`, `system df`) is capped at a shorter, fixed 30s instead, so a wedged Docker daemon is killed rather than left to hang the job's lane. A `system df` past its cap only skips the disk usage report. On any other expiry the reap logs which step timed out and stops there, and the job's own exit code is unchanged |
 
-Within a repository each tag pattern is its own group and keeps its own
-newest `keep_tags:`, so timestamp tags and a second scheme such as `s5-…` or
-`local-…` never push each other out. A tag matching several patterns belongs
-to the first.
+The older keys `image_repos:`, `tag_pattern:`, `tag_patterns:` and
+`keep_tags:` are gone, and a config that still has one fails to load with a
+message naming `unused_after:` and `keep:`. Images are no longer chosen by
+repository or tag shape, because tags carry lanes and branches: age and use
+decide, and `keep:` protects what you want to stay. `builders:` is gone too:
+every running buildx builder, the default one included, is pruned, so a config
+that still lists `builders:` fails to load.
 
-The older single-pattern form still works in place of `tag_patterns:`:
-
-```yaml
-reaper:
-  tag_pattern: '^\d{8}-\d{6}$'
-```
+A registry is local when a running container from a `registry` image
+(`registry:2`, `registry:3`) publishes a port on this machine. `skram maintain`
+asks each local registry for its repositories and tags over its HTTP API, keeps
+the newest `registry.keep:` digests per repository (a digest's age is when its
+image was built; tags naming one digest share a slot), deletes the rest by
+digest, then runs the registry's own `garbage-collect` inside the container. It
+never passes `--delete-untagged`, which would also drop the child manifests of
+multi-arch images. While a process named in `registry.skip_while:` (an exact
+process name, checked with `pgrep -x`) is running, the whole registry step is
+skipped with one log line, so a push in flight never loses layers; `[]` never
+skips. A registry that answers 405 to a delete runs without delete enabled: the
+reap logs `delete not enabled` once and skips it, and [`skram doctor`](#reaper)
+names it; set `REGISTRY_STORAGE_DELETE_ENABLED=true` on the container and
+recreate it. Any other registry (a cloud registry, or one on another machine)
+is remote: the reap never calls it, whatever host an image's name carries, and
+only the local copies of its images are reaped as images. The reap that runs
+after a job does not touch registries, and neither does a manual `skram reap`
+(it runs outside the queue; its log says so): `skram maintain`, which holds
+every Docker lane, does.
 
 ```bash
-skram reap --dry-run            # list what would be removed
+skram reap --dry-run            # list every image that would be removed, with its age
+skram reap --image 'e2e/*:*'    # also remove these now, whatever their age
 ```
 
-An automatic reap writes its output into the job's log and never fails the
-job. Removing a tag that is in use is logged and skipped. A structural problem
-— an unparseable `tag_patterns:` entry, a Docker daemon that cannot be
-reached, or no `image_repos:` — fails the command, and is a log line when the
-reap runs after a job. One `SKRAM_*` variable skips automatic reaps without
-editing the file; [troubleshooting](troubleshooting.md) lists it.
+### Disposable images
 
-When the Docker engine keeps images in the containerd image store, build cache
-is freed only by removing images, so a cache prune to budget can report 0B. The
-reap then logs one line saying so, and runs the prune anyway.
+Some images are never worth keeping once a job is done, such as the ones an
+end-to-end run builds. List them under the project:
 
-The section also travels with every job sent to a [runner](runners.md), so a
-matching job reaps there, and `skram reap --runner <name>` reaps a runner now
-with this section and the command's flags; see
+```yaml
+projects:
+  my-app:
+    disposable_images: ['e2e/*:*']
+```
+
+Each entry is a `repository:tag` glob, the syntax of `keep:` above. When a job
+of that project succeeds, the matching images are removed on the machine that
+ran it, whatever their age, inside the job and before it ends. That happens
+even when no `after_targets:` entry names the target; then only these images
+go, and the rest of the engine is left to the usual reap. When one does name
+it, a single pass does both. A failed, killed or cancelled job removes nothing.
+An image a container uses stays, and so does one `keep:` matches. A job sent
+to a [runner](runners.md) removes them there, and the runner's own `keep:`
+wins. `enabled: false` here, or `SKRAM_REAP_DISABLE=1`, turns it off.
+`skram reap --image <glob>` (repeatable, also `--runner`) removes matching
+images the same way now, along with the usual reap; the log marks each image
+removed as `disposable`, `--image` or `aged`. `--dry-run` lists them.
+
+The reap logs which image store the engine uses (`image store: containerd` or
+`classic`), then each image it removes and, for the images step, how many
+images and tags went and how much disk that freed. An image a container uses
+cannot go; if a removal is refused anyway it is logged and skipped.
+An automatic reap writes the same lines into the job's log and never fails
+the job. A structural problem — a Docker daemon that cannot be reached, or a
+list of images or containers that cannot be read — fails the command, and is a
+log line when the reap runs after a job. One `SKRAM_*` variable skips
+automatic reaps without editing the file; [troubleshooting](troubleshooting.md)
+lists it.
+
+The cache step runs after the images step, and logs per builder what it pruned
+and the step's total freed, read from `docker system df` once its figure stops
+falling. When the Docker engine keeps images in the containerd image store,
+build cache is held by the images built from it and is freed only once they are
+gone, so a prune that ran first would free nothing; the order is the fix.
+
+On a [runner](runners.md), this section decides only whether a sent job reaps
+afterwards (`enabled:` and `after_targets:`). How a runner reaps, for that
+reap, for `skram reap --runner <name>`, and for `skram maintain --runner
+<name>`, is the `reaper:` section in the runner's own config; see
 [Reaping a runner's Docker](runners.md#reaping-a-runners-docker).
 
 A docker call that hangs past its cap is killed either way — the 30s query
@@ -892,6 +939,8 @@ something that looks like a test failure.
 preflight:
   min_free_disk: 5GB
   docker_min_free: 10GB
+  reap_below: 25GB
+  docker_reap_below: 30GB
   start_docker: true
   docker_start_timeout: 2m
 ```
@@ -900,8 +949,30 @@ preflight:
 | --- | --- | --- |
 | `min_free_disk:` | `5GB` | the least free space allowed on the volume holding Skram's data directory (`~/.local/share/skram`, or under `$XDG_DATA_HOME`). Written like `cache_budget:`: `5GB`, `512MB`, `1.5TB`, or a bare number of bytes; units are binary (1GB is 1024³ bytes). `0` turns the check off |
 | `docker_min_free:` | `10GB` | for a project whose [`tools:`](#tools) names `docker`: the least free space allowed inside the Docker engine's own storage, written like `min_free_disk:`. `0` turns this floor off; the engine must still answer |
+| `reap_below:` | `25GB` | the soft floor above `min_free_disk:`: a job on this machine that finds less free space than this on that volume first waits for a maintenance job (see [A soft floor](#a-soft-floor)). Written like `min_free_disk:`. `0` turns it off; a value below `min_free_disk:` is refused when the config loads |
+| `docker_reap_below:` | `30GB` | the same soft floor inside the Docker engine's storage, for a project whose `tools:` names `docker`; must not be below `docker_min_free:`. `0` turns it off |
 | `start_docker:` | `true` | for a project whose `tools:` names `docker`: when the engine does not answer, start it once before failing the job (see [Starting a stopped engine](#starting-a-stopped-engine)). `false` turns that off |
 | `docker_start_timeout:` | `2m` | how long that start and the wait for the engine to answer may take together, a duration such as `90s` or `3m` |
+
+### A soft floor
+
+Failing a job on a nearly full disk is a last resort, so there is a floor
+above it. When a job on this machine starts and the volume holding Skram's
+data directory has less free than `reap_below:`, or the Docker engine's
+storage has less than `docker_reap_below:`, Skram does not start the job. It
+queues one [`skram maintain`](troubleshooting.md) job ahead of it (the one
+already waiting, if there is one) and puts the job back at the head of its
+lanes right behind it. When maintenance has run, the job starts, and it is
+never sent back: if the disk is still low, it runs anyway, and below
+`min_free_disk:` it fails as `disk_full` as before.
+
+The job's log carries one line, `waited for maintenance <job> (<time>)`, and
+`skram explain` names that job; while the job waits, `skram queue list` and
+`skram status --json` show `waited_for` on it. A job that shares no lane with a
+project that uses Docker has nothing to wait for and runs. A job sent to a
+[runner](runners.md#a-runners-soft-floor) is judged the same way, against
+these floors, from what the runner's first answer measured.
+`SKRAM_REAP_DISABLE=1` in the processor's environment turns it off.
 
 The check is on with no `preflight:` block at all. It runs for every job
 except an [ephemeral target](#ephemeral), on the machine the job starts on:
@@ -929,9 +1000,9 @@ again.
 
 When a floor is short (the host's `min_free_disk:` or the engine's
 `docker_min_free:`) and the [`reaper:`](#reaper) block is on (`enabled:
-true`, with `image_repos:` set), Skram reaps once on the machine the job was
+true`), Skram reaps once on the machine the job was
 about to start on, then measures again. It is the same reap `skram reap`
-runs, with the block's `keep_tags:`, `tag_patterns:`, `keep:` and
+runs, with the block's `unused_after:`, `keep:` and
 `cache_budget:`, under its `timeout:`. On a runner it runs there, with this
 machine's block, before anything is sent.
 
@@ -944,7 +1015,7 @@ for example `…, below preflight.docker_min_free 10GB; a reap was tried first
 and freed 1.2GB`.
 
 A `docker_down` engine is never reaped: the job fails at once. With no
-`reaper:` block, `enabled: false`, no `image_repos:`, or
+`reaper:` block, `enabled: false`, or
 `SKRAM_REAP_DISABLE=1` on the machine that runs the queue, nothing is reaped
 and the job fails as soon as the floor is short.
 
@@ -1005,6 +1076,29 @@ engine did not answer within 2m0s of docker desktop start`. On a
 `start_docker:` and `docker_start_timeout:`, before anything is sent; a
 runner whose Skram cannot start an engine fails the job with `docker_down`
 and nothing pushed. `start_docker: false` turns the attempt off.
+
+## `retention:`
+
+How much job history [`skram prune`](#logs_dir-and-queue_dir) keeps.
+
+```yaml
+retention:
+  max_size: 10GB
+  older_than: 720h
+  keep_failed: 2160h
+```
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `max_size:` | `10GB` | a budget for all job directories together, written like `min_free_disk:`. A job directory counts whole, its `artifacts.tar.gz` included; so does one with no readable `status.json`, though that one is never removed. After the age rules, if more than the budget is left, `skram prune` removes the oldest completed jobs first, then the oldest failed and killed ones, until the rest fit. `0` turns the budget off |
+| `older_than:` | `720h` | how long completed jobs are kept, a duration such as `168h` |
+| `keep_failed:` | `2160h` | how long failed and killed jobs are kept |
+
+A running job and a job the live queue still refers to are never removed, even
+over budget; if only those are left, the budget stays exceeded. The flags
+`--older-than`, `--keep-failed` and `--max-size` override the file for one run,
+and the file overrides the defaults. `skram prune --dry-run` reports what it
+would remove and how much space that frees.
 
 ## `repos:`
 
@@ -1068,7 +1162,8 @@ created yet, which is not an issue.
 `raw.log` (everything the job printed), `events.jsonl` (one JSON object per
 line), and `status.json` (project, target, actor, exit code, timing). Job
 history, and so every estimate, is read from these directories, and
-`skram prune` removes the old ones.
+`skram prune` removes the old ones, and keeps the rest under
+[`retention:`](#retention)'s size budget.
 
 `queue_dir:` holds `queue.json` (the items, the hold, the drain flag), the
 lock file that guards it, `queue-history/` (archived queue files), and

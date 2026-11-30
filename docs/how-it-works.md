@@ -75,7 +75,9 @@ skram explain <item-or-job>            # status, reason, stderr tail, what to ru
 
 Nothing cleans them up on its own. `skram prune` removes old job directories,
 artifacts archive included; a running job, a job the live queue still refers
-to, and a directory with no readable `status.json` are always kept.
+to, and a directory with no readable `status.json` are always kept. Beyond the
+age cutoffs, `retention.max_size` caps the total: the oldest completed jobs go
+first, then the oldest failed ones.
 
 ## The queue file
 

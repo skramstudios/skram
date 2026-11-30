@@ -121,10 +121,10 @@ skram runner list --json   # the same, keyed by runner name
 runner's last answer, and contacts no runner:
 
 ```text
-RUNNER     SSH                    TOOLS               DEFAULT FOR  LAST PROBE             FREE DISK  DOCKER
-build-box  build-box              -                   -            unreachable, 2h5m ago  -          -
-mini       mini                   -                   -            never                  -          -
-studio     me@studio.example.net  node, pnpm, docker  api          ok, 3m ago             120GB      OrbStack (context orbstack), up, 31GB free
+RUNNER     SSH                    TOOLS               DEFAULT FOR  LAST PROBE             FREE DISK  DOCKER                                      STORE
+build-box  build-box              -                   -            unreachable, 2h5m ago  -          -                                           -
+mini       mini                   -                   -            never                  -          -                                           -
+studio     me@studio.example.net  node, pnpm, docker  api          ok, 3m ago             120GB      OrbStack (context orbstack), up, 31GB free  containerd
 ```
 
 `LAST PROBE` is the outcome of the last hello (the first call Skram makes to a
@@ -135,7 +135,11 @@ none) and how long ago it was, so a machine that went offline shows as
 hello measured on the volume holding Skram's data there. `DOCKER` is the
 Docker engine the runner's `docker` context reached (`Docker Desktop`,
 `OrbStack` or `Docker Engine`), the context, `up` or `down`, and the free
-space inside its storage; Skram measures the engine only in a hello for a
+space inside its storage. `STORE` is the engine's image store, `containerd` or
+`classic`; `runner check` and `doctor` show it as an `image store` row, and a
+classic store is information with the steps to switch (`docker system prune -a
+--volumes`, then turn on "Use containerd for pulling and storing images" in
+Docker Desktop's settings; OrbStack already uses it), never a failure. Skram measures the engine only in a hello for a
 project whose [`tools:`](config.md#tools) names `docker`. A later hello that
 did not ask keeps what the last one found and adds how old it is (`as of 3h
 ago`). `-` is a value no hello has measured (an unreachable runner, an older
@@ -458,8 +462,9 @@ checkout itself does not travel. Each input in the `inputs` of the item and
 
 The config the runner receives holds the job's project, with its path and
 every input's pointing at the runner's worktrees, and only the `repos:`
-entries the job reads, plus this machine's `reaper:` section; no other project
-or repo leaves this machine. The target sees the same `env:` values, `--env`
+entries the job reads, plus whether the job reaps afterwards (`reaper:`'s
+`enabled:` and `after_targets:`); no other project or repo leaves this
+machine. The target sees the same `env:` values, `--env`
 values, `SKRAM_ACTOR`, and herdr workspace and session as it would here. An
 input checkout removed before the job starts fails it as `checkout_removed`,
 and the runner is never contacted.
@@ -467,11 +472,24 @@ and the runner is never contacted.
 ## Reaping a runner's Docker
 
 Image builds fill a runner's Docker disk as they fill this machine's. The
-[`reaper:` section](config.md#reaper) of this machine's config goes with every
-sent job, so a job whose project and target match `after_targets:` and that
-succeeds reaps on the runner afterwards, inside the job: the reap's lines are
-in the job's log before it ends, and it never fails the job.
-`SKRAM_REAP_DISABLE=1` here skips that reap there too.
+machine that owns an engine decides how it is reaped: every reap on a runner
+reads the [`reaper:` section](config.md#reaper) of the runner's own Skram
+config (`~/.config/skram/config.yaml` there): `unused_after:`, `keep:`,
+`cache_budget:`, `volumes:`, `kind:`, `registry:` and `timeout:`. A runner
+with no config, or one whose `reaper:` section does not load, is reaped by the
+defaults, and the reap's first line says which:
+
+```text
+reaper policy: this runner's own (/Users/you/.config/skram/config.yaml)
+reaper policy: defaults (no skram config at /Users/you/.config/skram/config.yaml)
+```
+
+This machine still decides whether a sent job reaps when it succeeds: its
+`reaper:` section's `enabled:` and `after_targets:` go with the job, and a
+match reaps on the runner afterwards, inside the job: the reap's lines are in
+the job's log before it ends, and it never fails the job.
+`SKRAM_REAP_DISABLE=1` here skips that reap there too, and so does
+`enabled: false` in the runner's own `reaper:` section.
 
 To reap a runner now, name it:
 
@@ -480,19 +498,61 @@ skram reap --runner mini --dry-run    # what would be removed there
 skram reap --runner mini              # remove it
 ```
 
-The reap runs on the runner with this machine's `reaper:` section and the
-command's own flags (`--dry-run`, `--keep`, `--cache-budget`, `--images-only`,
-`--cache-only`); its output streams back and the exit code is the reap's. The
-runner needs no Skram config, and nothing is queued, so it can run while a job
-builds there: an image that job is using survives, because its removal fails
-and is skipped. A name not under `runners:` is refused with the declared ones;
-`--runner local` is the plain reap on this machine. A runner whose owner
+The reap runs on the runner by its own policy, plus this command's own flags
+(`--dry-run`, `--cache-budget`); its output streams back and the exit code is
+the reap's. Nothing is queued, so it can run while a job builds there: an
+image that job is using survives, because its removal fails and is skipped. A
+name not under `runners:` is refused with the declared ones; `--runner local`
+is the plain reap on this machine. A runner whose owner
 [declines runner jobs](#declining-runner-jobs) declines this too.
 
-`image_repos:` globs match the repository name as `docker image ls` prints it
-on the machine being reaped, and `*` never crosses a `/`. Images a runner
-builds for itself (`skram-e2e-app`, say) have no registry prefix, so they need
-their own glob (`skram-e2e-*`) beside `localhost:6001/*`.
+Explicit removals from this machine never override the runner's own `keep:`.
+`skram reap --runner mini --image 'e2e/*:*'` asks the runner to remove those
+images whatever their age, and a project's
+[`disposable_images:`](config.md#disposable-images) does the same after a job
+that succeeded there; an image the runner's `keep:` matches, or that a
+container there uses, stays either way.
+
+The reap covers the runner's whole Docker engine: any image no container
+there uses and older than `unused_after:` goes, whatever its repository or
+tag, so there is no list of repositories to keep in step with what the runner
+builds. `keep:` globs match `repository:tag` as `docker image ls` prints it on
+the runner, and `*` never crosses a `/`.
+
+### Maintenance on a runner
+
+`skram maintain --runner <name>` queues a maintenance job for that runner
+instead of this machine:
+
+```bash
+skram maintain --runner mini --dry-run   # what the runner's own pass would remove
+skram maintain --runner mini             # queue it
+```
+
+It holds the same resources as `skram maintain` here (every resource of a
+project whose `tools:` names `docker`), but on the runner's lanes,
+`<resource>@mini`, and it takes those resources' leases on the runner, so it
+waits for the jobs running there and keeps new ones out until it ends. A job
+here on the same resource runs beside it. It runs the runner's engine pass by
+the runner's own policy and comes home like a sent job: its log streams here
+as it runs, `skram kill` ends it and frees the leases there, and its
+`status.json` names the runner and what it freed. It has no prune step: the
+runner's job storage is pruned each time a job is sent to it (`prune_after:`,
+see [Runner storage](#runner-storage)). While one is pending for that runner,
+asking again returns it. `skram doctor`'s maintenance line stays about this
+machine.
+
+### A runner's soft floor
+
+The [soft floor](config.md#a-soft-floor) applies to a job sent to a runner
+too. The runner's first answer measures its disk (and the Docker engine's
+storage for a project that uses Docker); when that is under this machine's
+`preflight.reap_below:` or `docker_reap_below:` but above the fail floors,
+nothing is sent: Skram queues a maintenance job for that runner ahead of the
+job on its lanes, the job right behind it. Once maintenance has run, the job
+is sent, whatever the figure is then. The job's log says `waited for
+maintenance <job>`, as a job here does. `SKRAM_REAP_DISABLE=1` in the
+processor's environment turns it off.
 
 ## Sharing a resource with the runner
 
@@ -648,8 +708,9 @@ what it found.
   inside the Docker engine. With the [`reaper:`](config.md#reaper) block on,
   Skram has already [reaped there once](config.md#reaping-once-before-failing)
   and `reason_detail` ends with what that freed. Free space on the runner
-  (`skram reap --runner <name>`, see [Reaping a runner's
-  Docker](#reaping-a-runners-docker)), or run the job here.
+  (`skram maintain --runner <name>` or `skram reap --runner <name>`, see
+  [Reaping a runner's Docker](#reaping-a-runners-docker)), or run the job
+  here.
 - **`docker_down`**: for Docker Desktop and OrbStack, Skram has already
   [started the engine there once](config.md#starting-a-stopped-engine), and
   `reason_detail` names the command and how it ended. Restart the engine on

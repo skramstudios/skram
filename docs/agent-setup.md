@@ -263,6 +263,8 @@ Given a project whose script is `ops.sh` with a read-only `status` target:
 | `kubectl get pods` | allowed — reads are not mutations |
 | `docker build -t app .` | blocked — an image build, anywhere |
 | `docker compose up`, `docker compose down` | blocked |
+| `docker system prune`, `docker image prune`, `docker builder prune`, `docker buildx prune`, `docker volume prune`, `docker container prune`, `docker rmi`, `docker image rm` | blocked — Docker clean-up, anywhere; the reason names `skram maintain` |
+| `docker ps`, `docker image ls`, `docker system df`, `docker info` | allowed — reads |
 
 The reason it prints is the command to run instead:
 
