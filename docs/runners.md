@@ -46,18 +46,6 @@ reboot. While this machine sleeps, nothing new is dispatched and a streaming
 connection drops; on a Mac it holds itself awake while any of its jobs runs,
 here or on a runner.
 
-### Keeping machines awake
-
-On macOS, every job holds the machine that runs it awake for exactly its
-length: Skram starts `caffeinate -i -m -s -w <pid>` bound to the job's
-process, so idle and system sleep wait until the job ends by exit, kill, or
-failure. For a job sent to a runner, the runner's Skram holds the runner
-awake, and the processor on this machine holds this one awake while it streams
-the job. A pending item, or one waiting for a runner or a lease, holds
-nothing. The display may still sleep, and closing a laptop's lid still sleeps
-it. Nothing needs `sudo` and no `pmset` setting changes. A Mac without
-`caffeinate`, and any other operating system, runs the job without it.
-
 `skram runner check` runs all of it, from here, in one command, and prints
 the fix under each row that fails (see [Checking a runner](#checking-a-runner)):
 
@@ -71,6 +59,18 @@ runner](#declaring-a-runner)) and ends by running that check:
 ```bash
 skram runner add studio --ssh me@studio.example.net --tools node,pnpm
 ```
+
+### Keeping machines awake
+
+On macOS, every job holds the machine that runs it awake for exactly its
+length: Skram starts `caffeinate -i -m -s -w <pid>` bound to the job's
+process, so idle and system sleep wait until the job ends by exit, kill, or
+failure. For a job sent to a runner, the runner's Skram holds the runner
+awake, and the processor on this machine holds this one awake while it streams
+the job. A pending item, or one waiting for a runner or a lease, holds
+nothing. The display may still sleep, and closing a laptop's lid still sleeps
+it. Nothing needs `sudo` and no `pmset` setting changes. A Mac without
+`caffeinate`, and any other operating system, runs the job without it.
 
 ## Declaring a runner
 
@@ -139,8 +139,10 @@ space inside its storage. `STORE` is the engine's image store, `containerd` or
 `classic`; `runner check` and `doctor` show it as an `image store` row, and a
 classic store is information with the steps to switch (`docker system prune -a
 --volumes`, then turn on "Use containerd for pulling and storing images" in
-Docker Desktop's settings; OrbStack already uses it), never a failure. Skram measures the engine only in a hello for a
-project whose [`tools:`](config.md#tools) names `docker`. A later hello that
+Docker Desktop's settings; OrbStack already uses it), never a failure. Skram measures the engine only in a hello that
+asks for it: before a job of a project whose [`tools:`](config.md#tools) names
+`docker`, and in `runner check` and `doctor` when the tools they look for on
+that runner name it. A later hello that
 did not ask keeps what the last one found and adds how old it is (`as of 3h
 ago`). `-` is a value no hello has measured (an unreachable runner, an older
 Skram there, or Docker never asked for), never zero. To refresh the columns,
@@ -201,7 +203,9 @@ Launch tab send the job to that runner with no flag, and `--runner local` (or
 an empty `--runner=`) runs one here. In the Launch tab, `ctrl+r` cycles the
 runner (`local` and every declared runner, the project's default chosen first)
 before `Enter`; the footer shows the chosen runner and its lane, and an
-ephemeral target offers no choice. An ephemeral target always runs here. A
+ephemeral target offers no choice. A `--runner` typed in its args field works
+too, and is refused when you also picked a different one with `ctrl+r`. An
+ephemeral target always runs here. A
 name that is not in `runners:` is a config error. `skram discover`
 (`runner` in `--json`) and the project's MCP resource
 `skram://projects/<name>` show the default. A workflow's steps run here.
@@ -264,7 +268,8 @@ skram wait --queue                                        # or wait for every la
   containers, a cluster, ports). Bring it up with a job sent to that runner,
   never by hand.
 - Two jobs sent to one runner on one `resource:` take turns, and a job's
-  estimate is the same wherever it ran.
+  estimate comes from that runner's own runs when it has any, else from
+  every run.
 
 ## What is not true about runners
 
@@ -300,7 +305,7 @@ When a sent job's lane lets it start:
    here: your index, stash, branches, tags, and remotes are untouched, in both
    repositories, and after the first job only the objects the runner lacks
    cross the network.
-3. Each git submodule initialised in the checkout goes the same way, nested
+3. Each git submodule initialized in the checkout goes the same way, nested
    ones too: see [Submodules](#submodules).
 4. The runner checks that commit out into a worktree it keeps for this
    checkout: tracked files are reset to it and untracked files left by an
@@ -324,7 +329,8 @@ When a sent job's lane lets it start:
    runner packs the project's
    [`artifacts:`](config.md#artifacts-and-artifacts_limit) from its worktree
    as the job ends, even after a kill, so a trace the next job there would
-   wipe is read here, never on the runner.
+   wipe is read here, never on the runner. A failed job's
+   [nested logs](how-it-works.md#logs-a-job-names-nested) come home too.
 
 The project must sit in a git checkout, and its script, Makefile, Taskfile, or
 justfile must be inside that checkout (a project in a subdirectory of the
@@ -363,9 +369,54 @@ anything is sent, as `runner_refused`; the detail says to upgrade Skram there.
 A job whose copy of Skram is replaced first (see
 [What goes to the runner](#what-goes-to-the-runner)) never meets this.
 
+### Private repositories and modules
+
+Your checkout travels to the runner, but what the job then fetches does not: a
+private Go module or git dependency is downloaded on the runner, over https,
+with the runner's git. An SSH session cannot open a Mac's keychain, so a
+`gh auth login` on the runner does not help, and the job fails as
+`missing_credentials` (or, when the fetch is in `setup:`, as `setup_failed`
+with git's line in `reason_detail` and the same advice). Give the job a read-only token of its own instead:
+
+```yaml
+projects:
+  my-app:
+    path: ~/dev/my-app
+    script: ops.sh
+    secrets: [my-app/GITHUB_READ_TOKEN]
+    env:
+      GOPRIVATE: github.com/your-org/*
+      GIT_CONFIG_COUNT: '2'
+      GIT_CONFIG_KEY_0: credential.https://github.com.helper
+      GIT_CONFIG_VALUE_0: ''
+      GIT_CONFIG_KEY_1: credential.https://github.com.helper
+      GIT_CONFIG_VALUE_1: '!f() { test "$1" = get || return 0; echo username=x-access-token; echo "password=$GITHUB_READ_TOKEN"; }; f'
+```
+
+The token is a [secret](#secrets-on-a-runner): it reaches the job in memory and
+is blanked from its output. `env:` hands git two settings through its
+environment, so nothing is written on the runner:
+
+- The first, with an empty value, drops the helpers git already has for
+  `github.com` (a keychain, `gh`), so none of them is asked before the token or
+  stores it afterwards.
+- The second is a helper that answers with the token. Keep the quoting: `env:`
+  values are [not expanded](config.md#env), so `$GITHUB_READ_TOKEN`, the
+  secret's bare `NAME`, is read by the helper's shell when git asks.
+
+`GOPRIVATE` tells Go to fetch your modules directly, past the public module
+proxy; leave it out for anything but Go. The same lines work for a job that
+runs here. They need git 2.31 or newer on the machine the job runs on, apply to
+`https://github.com` remotes (change the two keys for another host), and are
+not used where the machine's git config rewrites those addresses to SSH
+(`url.….insteadOf`). An [ephemeral](config.md#ephemeral) target gets no
+secrets.
+
+Never `git config --global` a token on a runner: that stores it there.
+
 ### Submodules
 
-A submodule initialised in the checkout travels as the checkout does, from
+A submodule initialized in the checkout travels as the checkout does, from
 this machine over the same SSH connection: its commit (the one the
 checkout records for it), or a commit on it holding its uncommitted changes,
 is pushed into the runner's own clone of that submodule, and the runner sets
@@ -387,7 +438,7 @@ its jobs runs.
 
 The runner's worktree mirrors your checkout. A submodule with uncommitted
 changes makes the job's `sent` `dirty`, so a [ledgered](config.md#ledger)
-target records nothing. A submodule you have not initialised here
+target records nothing. A submodule you have not initialized here
 (`git submodule update --init --recursive`) is absent there too, an empty
 directory, and the job's events hold one warning tagged `missing_submodule`
 naming each one; the job runs anyway, since the same build would fail here.
@@ -476,12 +527,15 @@ machine that owns an engine decides how it is reaped: every reap on a runner
 reads the [`reaper:` section](config.md#reaper) of the runner's own Skram
 config (`~/.config/skram/config.yaml` there): `unused_after:`, `keep:`,
 `cache_budget:`, `volumes:`, `kind:`, `registry:` and `timeout:`. A runner
-with no config, or one whose `reaper:` section does not load, is reaped by the
-defaults, and the reap's first line says which:
+with no config, or with no `reaper:` section in it, is reaped by the defaults.
+One whose config cannot be read, or whose `reaper:` section is invalid, is not
+reaped at all until that is fixed. The reap's first line says which:
 
 ```text
 reaper policy: this runner's own (/Users/you/.config/skram/config.yaml)
 reaper policy: defaults (no skram config at /Users/you/.config/skram/config.yaml)
+reaper policy: defaults (/Users/you/.config/skram/config.yaml has no reaper: block)
+reaper policy: refusing to reap (the reaper: block in /Users/you/.config/skram/config.yaml is invalid: …)
 ```
 
 This machine still decides whether a sent job reaps when it succeeds: its
@@ -499,7 +553,7 @@ skram reap --runner mini              # remove it
 ```
 
 The reap runs on the runner by its own policy, plus this command's own flags
-(`--dry-run`, `--cache-budget`); its output streams back and the exit code is
+(`--dry-run`, `--cache-budget`, `--image`); its output streams back and the exit code is
 the reap's. Nothing is queued, so it can run while a job builds there: an
 image that job is using survives, because its removal fails and is skipped. A
 name not under `runners:` is refused with the declared ones; `--runner local`
@@ -689,10 +743,15 @@ way to run it here instead:
 | `runner_unreachable` | The runner answered, but a call there kept failing before the job started. Nothing ran. |
 | `runner_lost` | The job started, but contact was lost and every reattach failed. It may still be running there. |
 | `runner_declined` | The runner's owner set `accept_runner_jobs: false` there (see [Declining runner jobs](#declining-runner-jobs)). Nothing ran, and nothing was retried. |
+| `missing_credentials` | git had no usable credentials for a private repository or module the job fetched: see [Private repositories and modules](#private-repositories-and-modules). |
 | `setup_failed` | The project's [`setup:`](config.md#setup) target failed in the runner worktree, so the target never started. The tail shows the setup's output. |
 | `missing_tool` | A command the project's [`tools:`](config.md#tools) names is not on the runner's login-shell `PATH`. Nothing was sent. |
 | `disk_full` | The runner is short of disk: its host disk, or for a project that uses Docker, the engine's storage. Nothing was pushed. |
 | `docker_down` | The project uses Docker and the engine the runner's `docker` context reaches did not answer. Nothing was pushed. |
+
+For `missing_credentials`, add the token and the two git settings to the
+project, as in [Private repositories and modules](#private-repositories-and-modules),
+then run the job again.
 
 The last three come from the checks Skram makes in its first call to the
 runner, before anything is pushed, and `reason_detail` names the runner and
@@ -727,12 +786,12 @@ A runner that cannot be reached at all is not a failure: see
 one line per runner:
 
 ```text
-[ok] runner build-box: reachable, darwin/arm64, skram v0.19.0 (engine 0.19.0); data ~/.local/share/skram/runner; last contact 3m ago
-[--] runner studio (me@studio.example.net): reachable, darwin/arm64, no skram yet (the first job sends this machine's v0.19.0 (engine 0.19.0)); data ~/.local/share/skram/runner; last contact never
+[ok] runner build-box: reachable, darwin/arm64, skram v0.19.0 (engine v0.19.0); data ~/.local/share/skram/runner; last contact 3m ago
+[--] runner studio (me@studio.example.net): reachable, darwin/arm64, no skram yet (the first job sends this machine's v0.19.0 (engine v0.19.0)); data ~/.local/share/skram/runner; last contact never
 [!!] runner old-box: unreachable through ssh: runner call hello exited 255: ssh: connect to host old-box port 22: Connection refused; last contact 2h5m ago (unreachable)
-[--] runner lab-mac: reachable, darwin/arm64, skram v0.19.0 (engine 0.19.0), declines runner jobs (accept_runner_jobs: false there); data ~/.local/share/skram/runner; last contact 1d3h ago (declined)
-[!!] runner mini: reachable, darwin/arm64, skram v0.19.0 (engine 0.19.0); data ~/.local/share/skram/runner; login PATH /usr/bin:/bin:/usr/sbin:/sbin; missing on login PATH: node, pnpm; disk: 120GB free (preflight.min_free_disk 5GB); last contact just now
-[ok] runner pc: reachable, darwin/arm64, skram v0.19.0 (engine 0.19.0); data ~/.local/share/skram/runner; login PATH /opt/homebrew/bin:/usr/bin:/bin; disk: 120GB free (preflight.min_free_disk 5GB); docker: OrbStack (context orbstack), up, 31GB free; last contact 1m ago
+[--] runner lab-mac: reachable, darwin/arm64, skram v0.19.0 (engine v0.19.0), declines runner jobs (accept_runner_jobs: false there); data ~/.local/share/skram/runner; last contact 1d3h ago (declined)
+[!!] runner mini: reachable, darwin/arm64, skram v0.19.0 (engine v0.19.0); data ~/.local/share/skram/runner; login PATH /usr/bin:/bin:/usr/sbin:/sbin; missing on login PATH: node, pnpm; disk: 120GB free (preflight.min_free_disk 5GB); last contact just now
+[ok] runner pc: reachable, darwin/arm64, skram v0.19.0 (engine v0.19.0); data ~/.local/share/skram/runner; login PATH /opt/homebrew/bin:/usr/bin:/bin; disk: 120GB free (preflight.min_free_disk 5GB); docker: OrbStack (context orbstack), up, 31GB free; image store: containerd; last contact 1m ago
 ```
 
 A reachable runner's line gives the `PATH` a job there gets from the login
@@ -772,18 +831,22 @@ skram runner check studio --tools node,pnpm   # look for these tools instead of 
 skram runner check studio --json              # the same rows as data
 ```
 
+Run it before a runner's first job for a project, with `--project` when the
+project has a check target ([Checking a project
+there](#checking-a-project-there)).
+
 It asks each runner once (a second call asks a macOS runner's `pmset` about
 sleep) and prints one row per item: SSH, OS and architecture, the Skram build
 there, whether it accepts jobs, `git` on the plain SSH `PATH`, the login-shell
-`PATH`, each tool, free disk, the Docker engine when the tools it looks for
-name `docker`, and sleep. `check` sends nothing and pushes nothing, so it
-is safe to run at any time.
+`PATH`, each tool, free disk, the Docker engine and its image store when the
+tools it looks for name `docker`, and sleep. Without `--project`, `check` sends nothing and
+pushes nothing, so it is safe to run at any time.
 
 ```text
 runner studio (me@studio.example.net)
 [ok] SSH connects without a prompt
 [ok] darwin/arm64, same as this machine
-[--] no skram yet (the first job sends this machine's v0.21.0 (engine 0.21.0))
+[--] no skram yet (the first job sends this machine's v0.21.0 (engine v0.21.0))
 [ok] accepts jobs
 [ok] git and git-receive-pack on the SSH PATH
 [ok] login PATH /opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
@@ -792,6 +855,7 @@ runner studio (me@studio.example.net)
      fix: add its directory to PATH in the runner's login profile (~/.zprofile or ~/.bash_profile; ~/.zshrc is not read), or pass --env PATH=… on each job
 [ok] disk: 120GB free (preflight.min_free_disk 5GB)
 [ok] docker: OrbStack (context orbstack), up, 31GB free
+[ok] image store: containerd
 [--] sleep allowed (pmset sleep 10): jobs hold the machine awake while they run
 ```
 
@@ -812,8 +876,42 @@ Skram is too old to measure either gets a `[--] … not measured` row, which
 fails nothing; the next job sends it this machine's. `--json` prints an object
 keyed by runner name, each a list of rows in the order above: `name` (`ssh`,
 `platform`, `build`, `accepts`, `git`, `login_path`, `tool:<name>`, `disk`,
-`docker`, `sleep`), `ok` (false only for `[!!]`), `warn` (true for `[--]`),
+`docker`, `image store`, `sleep`), `ok` (false only for `[!!]`), `warn` (true for `[--]`),
 `detail`, and `fix` (absent when there is none).
+
+### Checking a project there
+
+`runner check` looks at the machine; what one project needs there (a tool its
+script asks for, a login, a file) only shows when its script runs. A project
+with a [`runner_check:`](config.md#runner_check) target, one that only reads,
+can run it on the runner before its first job there:
+
+```bash
+skram runner check studio --project my-app
+```
+
+The usual rows come first (the tools looked for then include the project's
+`tools:`), then the target is sent as a normal runner job: the checkout your
+shell is in ships, `setup:` and `secrets:` apply, and its output streams to
+you, followed by a final row:
+
+```text
+[ok] my-app/preflight passed on studio (job J20261202_152255_d254a2)
+```
+
+Write the target to report every gap before it exits, and one run lists them
+all. A failing job makes the command exit with the job's code; `skram explain
+<job>` says why, and its `rerun` line starts with `cd <checkout> &&` when the
+check shipped a checkout other than the project's `path`. The job runs in a lane of its own, `check@<runner>`, and a
+worktree of its own on the runner, so it takes no lease and waits for none of
+the project's jobs, nor for a [lane hold](how-it-works.md) on the project's
+lane. A held queue does keep it waiting, and so does another check on that
+runner. It records nothing in the ledger. Under `--json` stdout is the one
+object, its final row (`name: project_check`) carrying `job_id`, `status`,
+`exit_code` and `reason`, and the job's output goes to stderr.
+
+`skram run my-app preflight --runner studio` stays refused when the target is
+[`ephemeral:`](config.md#ephemeral): `run` sends no ephemeral target anywhere.
 
 ## Declining runner jobs
 
@@ -824,8 +922,9 @@ in their own config file (`~/.config/skram/config.yaml` there):
 accept_runner_jobs: false
 ```
 
-The Skram that runs a job there reads only this key from that file, so the
-file needs nothing else, and a missing or unreadable file accepts. A job sent
+The Skram that runs a job there reads this key from that file, and its
+`reaper:` section when it [reaps](#reaping-a-runners-docker), and nothing
+else, so the file needs no projects, and a missing or unreadable file accepts. A job sent
 to a machine that declines fails at once, with no retries and nothing run
 there: reason `runner_declined`, and `skram explain` names the runner and the
 setting. `skram doctor` adds `declines runner jobs` to that runner's line, as

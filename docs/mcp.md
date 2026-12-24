@@ -7,13 +7,13 @@ stdout, until the client disconnects.
 skram mcp
 ```
 
-Its six tools return the same reports the `--json` flags print — one set of
+Its eight tools return the same reports the `--json` flags print — one set of
 builders, so a tool result and the matching command's `--json` output are the
 same object. Nothing but the protocol is ever written to stdout.
 
 [Agent setup](agent-setup.md) covers registering the server, the
 machine-local files `skram agent install-rules` writes into a checkout, and
-the guard hook. [How it works](how-it-works.md) is the behaviour behind these
+the guard hook. [How it works](how-it-works.md) is the behavior behind these
 reports, and the [configuration reference](config.md) is the file they read.
 
 Every example below is real output from a machine with one project, `apps`,
@@ -39,15 +39,15 @@ Read skram://projects/<name> for a project's full target table and skram://rules
 ```
 
 Which projects are listed depends on the directory the client started the
-server in. When the `repos:` block recognises that directory as a checkout,
-only that checkout's own projects are listed, under a line naming the repo;
-every other project is still reachable through `discover`. When it recognises
-nothing, all of them are listed.
+server in. When that directory is inside a checkout that configured projects
+belong to, only that checkout's own projects are listed, under a line naming
+the repo when the `repos:` block names it; every other project is still
+reachable through `discover`. Otherwise all of them are listed.
 
 So an agent that reads the instructions knows the project names, the target
 names, and roughly what each costs before it calls anything.
 
-## The six tools
+## The eight tools
 
 | Tool | The command it mirrors |
 | --- | --- |
@@ -57,6 +57,8 @@ names, and roughly what each costs before it calls anything.
 | `wait` | `skram wait <ref> --json` |
 | `explain` | `skram explain <ref> --json` |
 | `logs` | `skram logs <ref> --json` |
+| `events` | `skram events --json` |
+| `cancel` | `skram queue cancel <item> --json` |
 
 The loop is `discover` once, then `run` → `wait`, and `explain` when something
 fails. Prefer `wait` to polling `status`.
@@ -65,14 +67,16 @@ fails. Prefer `wait` to polling `status`.
 
 Projects, their targets, the help text the backend file carries, whether a
 target is ephemeral, and the typical duration from this machine's own history.
-Call it first whenever a project or target name is not certain. It always
-reads each project's configured `path:`, wherever the server was started;
-`skram discover` in a shell follows the checkout it is run from.
+Call it first whenever a project or target name is not certain. It reads each
+project's configured `path:`, wherever the server was started; `checkout` or
+`checkouts`, with the meaning they have on [`run`](#run), read the targets and
+`inputs.*.dir` from those checkouts instead, as `skram discover -C` does.
+`skram discover` in a shell also follows the checkout it is run from.
 
 Input, all optional:
 
 ```json
-{ "project": "apps" }
+{ "project": "apps", "checkout": "/home/you/dev/apps--T-42" }
 ```
 
 Output:
@@ -220,7 +224,7 @@ Output, with one job running and one item waiting behind it:
     "studio": {
       "at": "2026-09-21T20:01:12.40312-04:00",
       "outcome": "ok",
-      "version": "v0.21.0 (engine 0.21.0)",
+      "version": "v0.21.0 (engine v0.21.0)",
       "os": "darwin",
       "arch": "arm64",
       "probed": true,
@@ -273,13 +277,24 @@ project defaults to) also measures the runner's Docker engine (see [the Docker
 engine](config.md#the-docker-engine)): `docker_answered` is whether it
 answered, `docker_engine` its name (`Docker Desktop`, `OrbStack` or `Docker
 Engine`), `docker_context` the `docker` context it was reached through,
-`docker_error` its error line when it did not answer, and `docker_free_bytes`
-the free space inside its storage. They are from the last hello that asked
+`docker_error` its error line when it did not answer, `docker_free_bytes`
+the free space inside its storage, and `docker_image_store` its image store
+(`containerd` or `classic`). They are from the last hello that asked
 about the engine, and `docker_at` is when that was: a later hello that did not
 ask keeps them. Each is absent when no hello has measured it, and for an
 unreachable runner. `skram runner list --json` carries the same fields for
-each runner, and its plain output shows them as the `LAST PROBE`, `FREE DISK`
-and `DOCKER` columns.
+each runner, and its plain output shows them as the `LAST PROBE`, `FREE DISK`,
+`DOCKER` and `STORE` columns.
+
+`lane_holds` lists the holds on one lane each that are on now (`lane`, `owner`,
+`reason`, `since`, `until`), and is absent when there is none. Each concerns
+this machine's queue only.
+
+`lane_values` is what each lane holds for later jobs (see
+[`lane_values:`](config.md#lane_values)), keyed by lane: each entry's `name`,
+the `job_id`, `project` and `target` that wrote it, and `recorded_at`. A key
+the writing project lists under `lane_values_shown:` also carries its `value`
+and the `checkouts` that job ran on. It is absent when no lane holds anything.
 
 While the queue is on hold, `queue` carries a `hold` as well:
 
@@ -317,8 +332,19 @@ Input:
 }
 ```
 
-`project` and `target` are required and come from `discover`. `args` are
-handed to the target verbatim. `on_error` is `stop` — if this job fails,
+`project` and `target` are required and come from `discover`. `target` is the
+name exactly: where the command line joins two words (`run api e2e up` runs
+`e2e-up`), give `target: "e2e-up"` here; `target: "e2e"` with `args: ["up"]`
+runs `e2e`. `args` is what
+follows the target on a `skram run` line, one argument per entry, and is read
+[as the CLI reads it](how-it-works.md#skrams-flags-and-the-scripts-the-bare---):
+a Skram flag before a bare `--` is that flag, and the rest goes to the target.
+So a line written for a shell can be sent as it is, `["--need-greens=2", "--",
+"--scope=auth"]` for one. Each flag also has a field below; giving a flag in
+both places is refused, naming both. `-f`, `--now`, and `--json` before the
+`--` are refused, since they mean nothing here. A result whose script arguments
+end in `--json` or `-f` says in `warnings` that they went to the script.
+`on_error` is `stop` — if this job fails,
 cancel the items still pending in its lanes — or `continue`, which is two-way:
 it also means this item, while still pending, survives a `stop` from a failure
 ahead of it in its lane. Left out, the queue's own setting applies. `checkout`
@@ -326,7 +352,10 @@ runs the target in another checkout of the project's repo — a worktree or
 another clone — instead of its configured path; absolute, or relative to the
 directory the server was started in (never the caller's, since MCP has no
 notion of "your cwd"). Left out, `run` uses the configured path, same as no
-`-C` on the CLI. A `checkout` that is not a checkout of the project's repo is
+`-C` on the CLI. When the project's repo has other checkouts on this machine
+(linked worktrees, or clones that `repos.*.paths` names), a call that names
+none still runs, with a line in `warnings` giving the path used and how many
+others there are. A `checkout` that is not a checkout of the project's repo is
 refused, naming the project's repo and configured path. `env` is an object of
 variables for this job alone, the same as `--env NAME=VALUE` on the CLI: set
 last, over the project's `env:` and the server's environment, and refused when
@@ -351,13 +380,19 @@ the skip report the CLI's `run --json` prints: `skipped: true`, the green
 `job_id`, `green_at`, `age_seconds`, and the `wait`, `explain`, and `force`
 commands. `force: true` runs it anyway, as `--force` does (see [skipping a
 proof that already
-passed](how-it-works.md#skipping-a-proof-that-already-passed-ledger)).
+passed](how-it-works.md#skipping-a-proof-that-already-passed-ledger)). On a
+target off the ledger `force` changes nothing and `need_greens` is refused.
 `need_greens: N` skips only once the key has N consecutive greens since its
 last red, as `--need-greens` does; each call queues at most one job. Pending
 and running jobs of the key count toward N: once the greens plus those reach
 it, nothing is queued and the result is `in_flight: true` with
 `in_flight_items` and a `wait` command for the oldest (see [consecutive greens
 and flakes](how-it-works.md#consecutive-greens-and-flakes---need-greens)).
+
+Every `run` result has `notes`, the ledger lines the CLI prints to stderr: a
+green of this run will not be recorded (a dirty tree), how many of
+`need_greens` the key has, a flake to classify. It is `[]` when there is
+nothing to say, and `run --json` returns the same list.
 
 For a project with [inputs](config.md#inputs) — other repos its targets
 read — pass `checkouts` instead: a list of directories, one per repo,
@@ -393,7 +428,8 @@ The call returns as soon as the item is queued. It does not wait:
   "estimate_seconds": 12,
   "estimate": "~12s (from 1 run · exact)",
   "queue_eta_seconds": 12,
-  "wait": "skram wait q_6a2071c8"
+  "wait": "skram wait q_6a2071c8",
+  "notes": []
 }
 ```
 
@@ -431,13 +467,35 @@ and says so:
     "reason": "cluster upgrade in progress",
     "since": "2026-09-21T20:04:00.803385-04:00"
   },
-  "wait": "skram wait q_41ea3ec9"
+  "wait": "skram wait q_41ea3ec9",
+  "notes": []
 }
 ```
 
 `held: true` means a person put the queue on hold, and `hold.reason` is what
 they said. Wait, or stop and report the reason. Retrying, enqueueing
 more, and running the target by hand are all wrong answers.
+
+When `hold` has a `lane`, only that lane is held, for `owner`'s own jobs, and
+the item starts by itself at `until` or when the owner releases it sooner (see
+[a lane hold](how-it-works.md#hold-drain-kill-cancel)):
+
+```json
+{
+  "held": true,
+  "hold": {
+    "actor": "ui-eval",
+    "reason": "measuring the ui image",
+    "since": "2026-09-21T14:30:00.803385-04:00",
+    "lane": "cluster",
+    "owner": "ui-eval",
+    "until": "2026-09-21T15:10:00.803385-04:00"
+  }
+}
+```
+
+`actor` is who set it. The answer is the same: wait, or ask the owner. No tool
+sets or releases a hold; that is `skram hold` and `skram release` in a shell.
 
 An ephemeral target is read-only: it has no lane, no item, and no job
 directory, so `run` executes it immediately and returns what it printed.
@@ -448,7 +506,8 @@ directory, so `run` executes it immediately and returns what it printed.
   "project": "apps",
   "target": "status",
   "exit_code": 0,
-  "output": "nothing running\n"
+  "output": "nothing running\n",
+  "notes": []
 }
 ```
 
@@ -480,9 +539,9 @@ the `timeout` row below. The `skram wait` command is unchanged and takes any
 When the request carries a progress token, `wait` sends a progress
 notification every 30 seconds while it blocks. Its `message` names the item's
 phase (`pending`, `waiting_for_runner`, `waiting_for_lease`, or what a running
-job is doing: `checking`, `shipping`, `preparing`, `running`, `homing`) and the
-seconds elapsed in the call, for example `shipping, 90s elapsed`. A request
-without a token gets none.
+job is doing: `checking`, `shipping`, `preparing`, `setup`, `running`,
+`homing`) and the seconds elapsed in the call, for example
+`shipping, 90s elapsed`. A request without a token gets none.
 
 Output for an item that finished:
 
@@ -518,9 +577,10 @@ A timeout is not a failure and not an error — the job is still going, and
 calling `wait` again with the same `ref` is the right response, never `run`
 again. The result carries `still_running: true`, `phase` (as above),
 `elapsed_seconds` (spent in this call), and a `message` saying to call `wait`
-again. An item still waiting for its runner to answer, or for a lease on it,
-carries `waiting_for_runner` or `waiting_for_lease`; that is expected, so wait
-again rather than queueing it a second time:
+again. An item a hold keeps waiting carries that `hold`, as [`run`](#run)
+reports it. An item still waiting for its runner to answer, or for a lease on
+it, carries `waiting_for_runner` or `waiting_for_lease`; that is expected, so
+wait again rather than queueing it a second time:
 
 ```json
 {
@@ -570,7 +630,8 @@ recorded status, the queue, the job's events, and the estimate history, and it
 ends in `next`: the commands to run.
 
 Input, all optional — no `ref` means the most recent job, and `lines`
-(default 40) is how much of the stderr tail to include:
+(default 40) is how much of the stderr tail, and of each nested log, to
+include:
 
 ```json
 { "ref": "q_3e419ece", "lines": 5 }
@@ -600,11 +661,37 @@ Output for a job that failed:
     "running tests",
     "FAIL: 1 test failed"
   ],
+  "nested_logs": [],
   "next": [
     "fix the failing test, then: skram run apps test",
     "full log: skram logs J20260921_200400_c8e8d2"
   ],
   "job_dir": "/home/you/.local/share/skram/logs/J20260921_200400_c8e8d2"
+}
+```
+
+`nested_logs` holds one `{ "path", "tail" }` for each log a failed job's
+output named as `(log: <path>)` (see
+[how it works](how-it-works.md#logs-a-job-names-nested)); it is empty when there
+is none. `logs` with `nested` reads them: `0` lists them (and prints the only
+one), `n` prints the n-th, and `tail` then counts lines:
+
+```json
+{ "ref": "q_3e419ece", "nested": 1, "tail": 100 }
+```
+
+```json
+{
+  "job_id": "J20260921_200400_c8e8d2",
+  "job_dir": "/home/you/.local/share/skram/logs/J20260921_200400_c8e8d2",
+  "nested_logs": [
+    {
+      "n": 1,
+      "path": "/home/you/build-logs/gradle-114252.log",
+      "file": "/home/you/.local/share/skram/logs/J20260921_200400_c8e8d2/nested/1-gradle-114252.log",
+      "lines": ["* What went wrong:", "Could not resolve com.example:ui:1.0"]
+    }
+  ]
 }
 ```
 
@@ -623,6 +710,7 @@ line wins:
 |---|---|
 | `disk_full` | `no space left on device` (also set before the job starts, when the machine is short of disk: its host disk, or the Docker engine's storage for a project that uses Docker) |
 | `docker_down` | `Cannot connect to the Docker daemon`, `failed to connect to the docker API`, `Docker Desktop is unable to start` (also set before the job starts, when the Docker engine of a project that uses Docker does not answer) |
+| `missing_credentials` | git's own failure to sign in: `fatal: could not read Username for`, `fatal: Authentication failed for 'https://…`, `fatal: Interaction with the Security Server is not allowed`, `terminal prompts disabled`. See [Private repositories and modules](runners.md#private-repositories-and-modules) |
 | `test_failure` | a test runner's summary: Playwright's `N failed`, Jest's or Vitest's `Tests: N failed`, pytest's `=== N failed … ===`, Go's `--- FAIL:` or `FAIL <package> <time>`; else `AssertionError` or `N tests failed` |
 | `script_error` | a missing command or module (`command not found`, pnpm's `Command "…" not found`, `Cannot find module`), then a shell syntax error, `No such file or directory`, `bad interpreter`, make's `No rule to make target` |
 | `dependency` | Go module and npm/pnpm fetch errors, `could not resolve host`, `TLS handshake timeout`, `connection reset by peer` |
@@ -646,7 +734,8 @@ it would start on was short of disk before it began; `checkout_removed`
 when the checkout was gone before the job started; `start_failed` for a job
 that ended before its target ran; and `signal` for one killed by a signal
 from outside `skram kill`. `disk_full`, `docker_down`, `missing_tool`,
-`missing_secret`, `setup_failed` and `start_failed` say the machine was unfit, not that the
+`missing_secret`, `missing_credentials`, `setup_failed` and `start_failed` say the
+machine was unfit, not that the
 branch is wrong: a job that fails with one is recorded neither green nor red
 on a [ledgered](how-it-works.md#skipping-a-proof-that-already-passed-ledger)
 target.
@@ -674,11 +763,14 @@ or stop it:
   "estimate_seconds": 12,
   "tail_stream": "all",
   "tail": ["bash /home/you/dev/apps/ops.sh deploy", "deploying"],
+  "nested_logs": [],
   "next": [
     "follow: skram logs J20260921_200346_9df790 -F",
     "stop: skram kill J20260921_200346_9df790"
   ],
-  "job_dir": "/home/you/.local/share/skram/logs/J20260921_200346_9df790"
+  "job_dir": "/home/you/.local/share/skram/logs/J20260921_200346_9df790",
+  "command": "run apps deploy",
+  "rerun": "skram run apps deploy"
 }
 ```
 
@@ -696,6 +788,7 @@ queue is on hold, who held it and what they said:
   "lanes": ["docker"],
   "status": "pending",
   "tail": [],
+  "nested_logs": [],
   "next": [
     "held by you: cluster upgrade in progress; wait: skram wait q_41ea3ec9 --timeout 30m; or ask the holder to skram release"
   ],
@@ -704,7 +797,9 @@ queue is on hold, who held it and what they said:
     "reason": "cluster upgrade in progress",
     "since": "2026-09-21T20:04:00.803385-04:00"
   },
-  "position": 1
+  "position": 1,
+  "command": "run apps build",
+  "rerun": "skram run apps build"
 }
 ```
 
@@ -776,6 +871,84 @@ Output:
 The phases run `job_start` → `step_start` → `log` → `step_end` → `job_end`.
 An output line carries `stream` (`stdout`, `stderr`, or `skram` for the
 command line the job ran) and `line`. Never read a job's `raw.log` whole.
+
+### events
+
+The machine's [event journal](how-it-works.md#the-event-journal-and-skram-events)
+after a cursor: queue changes, job starts and ends, marked output lines, and
+agent activity from Claude Code's transcripts, oldest first. It reads only;
+nothing is queued.
+
+Input, both optional — no `since` returns a recent window, otherwise pass back
+the last answer's `next`; `limit` defaults to 500 and is capped at 5000:
+
+```json
+{ "since": "9f3a1c04d2be:1204", "limit": 100 }
+```
+
+Output, the same object `skram events --json` prints:
+
+```json
+{
+  "entries": [
+    {
+      "seq": 1205,
+      "ts": "2026-12-17T06:04:00Z",
+      "machine": "studio",
+      "kind": "job.end",
+      "item": "q_1a2b3c4d",
+      "job": "J20261217_010001_ab12cd",
+      "project": "apps",
+      "target": "build",
+      "lanes": ["docker"],
+      "status": "success",
+      "exit_code": 0,
+      "duration_ms": 239000
+    }
+  ],
+  "next": "9f3a1c04d2be:1205",
+  "more": false
+}
+```
+
+`more: true` means a cap cut the answer short; call again at once with `next`.
+A cursor the journal no longer holds is not an error: the answer is
+`{"gone": true, "oldest": "<cursor>", "entries": [], "next": "<cursor>"}`, and
+the next call should pass `oldest`.
+
+### cancel
+
+Withdraw a pending item you no longer need, so it never runs.
+
+Input: `ref` is the item id and is required; `reason` is optional, stored on the
+item and shown by `explain`:
+
+```json
+{ "ref": "q_f5f8c948", "reason": "wrong branch" }
+```
+
+Output, the same object `skram queue cancel <item> --json` prints:
+
+```json
+{
+  "id": "q_f5f8c948",
+  "command": "run apps build",
+  "project": "apps",
+  "target": "build",
+  "actor": "claude-code",
+  "status": "cancelled",
+  "added_at": "2026-12-23T16:58:29.017389-05:00",
+  "cancelled_by": "claude-code",
+  "cancelled_at": "2026-12-23T16:58:29.04479-05:00",
+  "cancel_reason": "wrong branch",
+  "resources": ["apps"]
+}
+```
+
+A running or finished item is refused with the command's own message, for
+example `item q_f5f8c948 is already cancelled`, or for a running one
+`item q_a71010f8 is running; use skram kill J20261223_165815_b9edba`. No MCP
+tool stops a running job, holds the queue, or releases it.
 
 ## Errors
 

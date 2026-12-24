@@ -3,7 +3,105 @@
 What changed in each skram release, for someone running the binary. Versions
 follow semver.
 
-## [Unreleased]
+## [0.26.0] — 2026-12-24
+
+`skram tui` is five tabs that fit any pane, and one of them is a picture of the
+machine at work: a race or an office, with your jobs and Claude Code agents in
+it. `skram visual` serves that picture to another screen. A lane can be held for
+one run's own jobs. `run` now reads its flags the same way on the command line,
+over MCP and in the TUI, and a failure brings back more of what you need to read.
+
+What changes on upgrade:
+
+- A bare `--` ends Skram's own flags. If you write `--json`, `-f`, `--now` or
+  `--on-error` after one, move it in front: it goes to your script now.
+- The MCP `run` tool reads Skram's flags out of `args`, and takes `target` as the
+  exact name. If your script has a flag of the same name as one of Skram's, put a
+  `--` before it.
+- `--need-greens` on a target that is not in the project's `ledger:` is refused.
+- A project whose resource or name is `check` no longer loads: give it another
+  `resource:`.
+- On a Mac with a current OrbStack the Docker disk floors work for the first
+  time. A job that uses Docker may wait for a maintenance job when Docker has less
+  than 30GB free, or fail with `disk_full` below 10GB. `preflight.docker_reap_below`
+  and `docker_min_free` set the figures, and `0` turns one off.
+- Run `skram agent install-rules` for the new agent rules, and restart open
+  `skram tui` and `skram mcp` sessions. Lane holds need every Skram process on the
+  machine to run this version.
+
+### New
+
+- `skram hold --lane <lane> --for 40m --reason "…"` keeps one lane for your own jobs until a set time, at most 4 hours away. Your jobs on it run; anyone else's queue, are told who holds the lane, why and until when, and start by themselves when the hold ends; a failing job ahead of them does not cancel them. `--until 15:10` names the end instead, `--owner <name>` another owner, and `skram release --lane <lane>` gives the lane back early (`--force` for someone else's hold). Holds go by actor name, so give each agent run its own `SKRAM_ACTOR`; `claude-code` and `cursor` are refused. `skram status` lists lane holds. It covers this machine's queue only: a job sent here from another machine still runs. Every skram process on the machine should run this version: an older one does not see lane holds and can drop them.
+- `skram runner check <name> --project <p>` runs a project's own read-only check on a runner before its first job there, so everything missing shows up in one run. Name the target with `runner_check:` in the project's config. It runs beside the project's other jobs and exits with the check's code.
+- A skipped proof can now be keyed on part of a repository. `projects.<p>.ledger_trees` names, for a `ledger:` target, the paths it reads: a commit that touches only other files leaves it skipped, and only an uncommitted file inside those paths keeps a green from being recorded. A path that is not committed refuses the run.
+- A failed job brings its nested build logs with it. When a line of output says `(log: <path>)`, skram keeps the last 1 MB of that file (up to 10) in the job's folder, secrets blanked and passwords and tokens redacted as in the job's log, even from a runner. `skram explain` shows each one's tail, `skram logs <job> --nested [n]` prints them, and the MCP `logs` tool takes `nested`.
+- A project can say what its resource holds. `lane_values_shown: [UI_IMAGE]` lists `lane_values:` keys that are safe to print: `skram status` (and `--json`, and the MCP `status` tool) then shows each one's value, the job that wrote it and the commits that job's checkouts were on, and later jobs leave it readable in their logs. Every other lane value stays names only.
+- `skram events` reads the machine's event journal: queue changes, job starts and ends, lines a job marks with `::skram-event::`, and what coding agents are doing (prompts, tool calls, subagents, turn ends, as names and short labels, never their content). `skram events` prints a recent window and a cursor; `--since <cursor>` prints what is newer; `--follow` streams new entries (JSON lines with `--json`, compact lines without). The MCP server has the same read as an `events` tool. Nothing is queued. A job an agent queued is tied to that agent. Agent activity comes from Claude Code's transcripts, read when `events` is called and while `skram tui`'s Visual tab is on screen; `agents.transcripts: false` turns that off. Items, jobs and holds now record the herdr-core terminal and machine of whoever enqueued (`terminal` and `terminal_machine`; `status` and `queue list` show them), and a job gets them as `SKRAM_TERMINAL` and `SKRAM_TERMINAL_MACHINE`. `SKRAM_MACHINE` names this computer for that record when herdr-core's name is not wanted.
+- `skram visual` serves what the Visual tab draws, as a small JSON document at `GET /v1/visual`, so that another screen can draw it. The document says its version in `schema`, which is 2: it holds what both the race and the office are drawn from, and no release served version 1. It runs in the background like `skram dashboard`, with `skram visual status` and `skram visual stop`. It listens on port 8485 (`--port`) on this machine and its Tailscale address, or on this machine only with `--local`. There is no token and no public URL. It reads the queue and your agents' transcripts only while somebody has asked in the last 30 seconds.
+- `skram visual --at-login` also starts `skram visual` at each login, through a launchd agent (macOS only); `skram visual stop` removes it. `skram doctor` has a new line saying whether the Visual is being served, where, when it was last asked, and whether it starts at login. If Tailscale is not up when `skram visual` starts, the Tailscale address is now added once it appears.
+- `skram doctor` and `skram visual status` say the same when the Tailscale address has changed or gone, and a `skram visual --at-login` that fails leaves the earlier login start in place.
+- A project can now ask for more free disk than the machine's `preflight:` floors: `projects.<p>.preflight` takes `min_free_disk`, `reap_below`, `docker_min_free` and `docker_reap_below`, for every target or the ones its `targets:` globs match. A big build no longer starts on a disk that cannot hold it. It can only raise a floor; a lower value is refused when the config loads. It applies to jobs sent to a runner too, and a `disk_full` says when the floor was the project's.
+- The MCP server has a `cancel` tool: an agent withdraws a pending item it no longer needs, as `skram queue cancel` does. A running or finished item is refused.
+- `skram --skill` prints the rules a coding agent needs, straight from the binary. `skram --help`, `skram init` and the Homebrew install message point at it.
+
+### `skram tui`
+
+- `skram tui` has a History tab (tab 2) listing every finished job, newest first. Type to filter by name or checkout, a failed job shows why on its row (shortened in a narrow pane), and `Enter` opens its log.
+- `skram tui`'s Jobs tab gives the log most of the room: running jobs on top, then the selected job's log, then at most three finished jobs (older ones are in History). Long log lines wrap to the pane instead of being cut off. Moving the cursor switches the log; `Space`, or scrolling up, keeps it on that job, and `↑` on the top row follows the newest again. It fits narrow and short panes, and the kill prompt always shows its `(y/n)`.
+- In `skram tui`, the Jobs tab opens a log that a job's output names as `(log: <path>)`: press `l` (and `l` or `Esc` to go back). A running job's file is followed as it grows, several logs are listed to pick from, a finished job shows the copy skram kept, and a file changed since the job ended is noted rather than shown as that job's log. A job sent to a runner shows its log once it comes home with a failure.
+- The TUI's Queue tab shows each lane hold with its owner, time left and reason, and marks the items it keeps waiting. `h` holds one lane (how long, then why) or the whole queue; `r` releases your hold, and only names the owner of someone else's.
+- The TUI's Queue tab also shows what a lane holds: each `lane_values_shown:` value with the job that wrote it and the checkout and commit it was on. A narrow pane leaves out the job and commit first, then shortens or drops the values.
+- The `skram tui` Launch tab takes `run`'s flags in its args field (`--env`, `--secret`, `-C`, `--on-error`, `--need-greens`, `--force`, `--runner`, and a bare `--` to end them), runs the same checks, and skips a ledgered target that already passed. Before, a flag typed there went to the script. Quoting that would reach the script differently than from a shell (single quotes that group, an empty `""`) is refused, and `~` means your home. The footer shows the run as it would be queued, or why it is refused.
+- `skram tui` fits narrow panes better. The Queue tab no longer cuts words or runs past the edge: as the pane narrows, less important columns step aside (first the checkout, then the runner, then a wait shrinks to a `◌`), long names shorten in the middle, and the header and hold reason wrap between words. Launch shows one of its two lists at a time (Tab and Esc move between them). The tab bar, the key hints and the `?` help fit too.
+- `skram tui`'s Queue tab keeps showing a drain for as long as the running jobs take. That needs a queue processor started by this version.
+- `skram tui` uses far less CPU on a machine with a long job history: it now reads only what changed since the last look.
+- `skram tui` shows a hold reason with a newline or other control characters in it on one clean line.
+
+### The Visual tab
+
+- `skram tui` has a new Visual tab: a synthwave race through a city at dusk, seen from the side and drawn in characters, in any size of pane. It only shows, and it draws only while it is on screen. The tabs are now `1` Jobs, `2` History, `3` Queue, `4` Visual, `5` Launch.
+- The Visual has a second theme, the office: one open floor where each Claude Code agent has a glass office, its subagents work at desks, and couriers carry your jobs to the elevator. `t` on the Visual tab turns between the race and the office and the pick is remembered; `skram tui --theme office` or `--theme race` chooses one for a single run.
+- On the Visual tab each job is a car, and every car drives. Waiting ones ride in a pack, passing each other, with the next to start in each lane nearest the front. A running job's car is out ahead and nears the finish arch as the job nears its usual duration. A pass flashes green there. A car that stays at the arch in a steady light is past its usual duration. A failed job's car turns red and slides away, an ambulance comes through the traffic, and a tow truck follows the pack with the wreck until that lane runs a job again (at least a minute, at most five). A new job drives up an on-ramp, and one sent to a runner stays at the back until it runs there. With many jobs or subagents the cars get smaller, so none is left out. More runs make the world go by faster.
+- What happens to the queue shows on the road. While it is held, a black and white cop car rides ahead of the waiting cars and nobody passes it. While it drains, striped barriers go by. A maintenance job drives as a street sweeper.
+- Your Claude Code agents are buildings on the skyline, each named after its repo folder. The light on a spire says how the agent is doing: green while it works, dim green while it waits on background work, soft blue for ten minutes after it finishes, then gray. An agent with a question box or a plan approval open throws a beam to an amber disc with the "cool S" in it until you answer, for up to four hours. A question typed as plain text looks finished, and a permission prompt looks like work. When you prompt an agent, a delivery scooter pulls up below its building.
+- Each subagent is a lit window in its agent's building and a vehicle on the road with a light bar in its agent's color. `Explore` is a city bus, `Plan` a helicopter and `general-purpose` a van. A reviewer (any type with "review" in its name) is a cop car, and any other type a motorcycle. It is brisk while the subagent runs tools and slow while it waits.
+- A repo has one color, worktrees included: its agents' buildings have it, and so do the cars of the jobs those agents sent. Each lane is its own shade of that color, and a job sent from a shell is silver. `color:` on a repo in `config.yaml` picks the color.
+- The key says what the cars are. A row for each lane gives what runs, its time against the usual, what waits, how the last job ended and who sent it. A row for each agent gives its state and for how long, its skill, its subagents and its jobs. The key stands under the picture, or beside it in a short pane.
+- The Visual tab keeps today's score: a crowd at the arch grows with each pass and thins at a failure, and a billboard now and then rolls by with one of the last finished jobs, framed green or red. A train or a plane crosses the sky now and then, more often when the machine is quiet. Ten passes in a row set off fireworks, and the day's fiftieth job brings a blimp. Once nothing has run for an hour, night falls and one line names the last job.
+- A small pane shows less of the Visual: first the train and plane go, then the fireworks and blimp, the billboards and crowd, the windows, and the buildings' names.
+- On the Visual tab, `?` opens a legend of every mark and color, in pages where the pane is small. `f` shows the picture full screen, with no tab bar or footer (`f` or `Esc` brings them back), and `skram tui --visual` starts there. `skram tui --visual --demo` plays a made-up machine, so you can see the picture with nothing running; it reads no queue or transcript and writes nothing.
+- Each machine has its own scenery, worked out from its name (a Mac's local host name, or `SKRAM_MACHINE`). `tui.visual.accent: '#rrggbb'` in `config.yaml` tells two apart that look too much alike. The Visual needs a terminal with 256 colors or more; with fewer, or with `NO_COLOR` set, it says so in one line.
+
+### Changed
+
+- A bare `--` now ends Skram's own flags everywhere. `skram run my-app test -- --scope=auth --json` hands that `--json` to your script; before, `run` took `-f`, `--now`, `--json` and `--on-error` even after the `--`. Put Skram's flags before it: `skram run my-app test --json -- --scope=auth`. When the script's arguments end in `--json` or `-f`, `run` says on stderr that they went to the script.
+- The MCP `run` tool reads its `args` as the command line does, so a line written for a shell can be sent as it is: `--need-greens=2`, `--env`, `--runner`, `-C` and the rest before a bare `--` are Skram's, not the script's. A flag given both in `args` and as its own field is refused. If your script takes a flag of the same name, put a `--` before it.
+- The MCP `run` tool's `target` is the name exactly: `target: "e2e"` with `args: ["up"]` runs `e2e`, not `e2e-up` (give `target: "e2e-up"`). `-C<dir>` written after the target is now Skram's, so a script's own `-Cfoo` goes after a `--`; `skram run -- <project> <target> -f` is refused; and a repeated `--on-error` keeps the last.
+- `--need-greens` on a target that is not in the project's `ledger:` is refused wherever it stands, instead of reaching the script when it came after the target. The MCP `run` tool refuses a wrong `on_error` for every target.
+- `run --json` and the MCP `run` tool now return `notes`: the warnings the command line prints about a `ledger:` target, such as a dirty checkout whose green will not be recorded, or how many of `--need-greens` you have. An agent working over MCP used to miss them.
+- An agent working in a git worktree over MCP no longer proves the wrong tree unawares: when `run` is given no `checkout` and the repo has other checkouts on the machine, `warnings` says which path was used. The MCP `discover` tool now takes `checkout` and `checkouts`, so it can list the targets of the worktree you are in.
+- The guard now judges a command sent over `ssh`. A build, deploy, `kubectl` change, Docker clean-up or `make`/`task`/`just` run sent to another machine is blocked, with the `skram run` line that queues it there instead. A tool given by its full path (`/usr/local/bin/docker`) is judged the same, over ssh or not. Reading and debugging over ssh pass. The agent rules say the same.
+- A job that fails because git had no credentials for a private repository or module now ends as `missing_credentials` instead of `compilation`, records no red on a ledgered target, and `explain` says what to do (also when it happens in the project's `setup:`). The runners guide and `skram rules runners` show how to give such a job a read-only token through `secrets:` and `env:`, with nothing stored on the machine.
+- When a job's `artifacts:` are more than `artifacts_limit`, the newest files of each glob are now kept first (globs still in the order you list them), so a failing test's own trace is far less likely to be the one dropped. A file that does not fit no longer takes every file after it out with it, and the warning says how much matched against the limit.
+- A project may no longer have a resource (or, with no `resource:`, a name) of `check`: runner checks use that lane.
+- `skram agent install-rules` on a machine whose config has no projects and no repos now says it skipped, naming the config file, and exits 0 instead of failing.
+
+### Fixed
+
+- The Docker disk floors (`preflight.docker_min_free` and `docker_reap_below`) now work on a Mac with a current OrbStack. Skram looked for its disk under an old file name, so the free space inside was "not measured" and neither floor ever fired. A job that uses Docker may now wait for a maintenance job, or fail with `disk_full`, where it used to start.
+- A held queue now stays held when `skram` archives its finished items (past 100 of them); the next `skram run` used to drop the hold and start the job.
+- A job that prints a very long line (over 64 KB) no longer hangs and holds its lane. The MCP `logs` tool and the dashboard show long lines and what follows them.
+- `skram run -f` and `skram logs -F` no longer miss a job's last lines when it ends right after writing them.
+- Asking for a drain a second time while the queue was already draining could leave queued jobs waiting with nothing to run them.
+- When two projects share one `path:`, the repo's `default:` now picks between them, as the docs say; `skram run <target>` there is no longer refused as ambiguous.
+- `skram logs --tail` no longer stops short at a very long line, and `skram explain` likewise; a log that cannot be read is now reported.
+- `skram explain --lines` with a negative number is refused with a message instead of crashing, on the command line and over MCP; `0` means the default 40 lines.
+- A `$SKRAM_LANE_ENV` line over 4 MB is now reported in the job's log and skipped; the lines after it used to be lost without a word.
+- The dashboard's live log shows what a job writes after the page is opened, and following a log no longer drops part of a line that was still being written.
+- The metrics exporter no longer stops counting a job's events at a very long line, or loses an event it reads while it is being written.
+- `skram reap` now prunes the build cache of the `default` builder on Docker Desktop, which failed before. Its closing line counts only the builders it pruned and names any that failed. A builder on another machine's engine is left alone.
+- `skram queue cancel --json` and the MCP `cancel` tool now give the item's `command` as `queue list` and `status` do (`run apps build`); it used to carry Skram's internal `--foreground` flag.
+- `skram doctor` and `skram agent install-rules --check` no longer say `exclude` twice when `.git/info/exclude` lacks a line: the reason now reads `line missing AGENTS.local.md`.
 
 ## [0.25.0] — 2026-11-29
 

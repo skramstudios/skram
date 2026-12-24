@@ -4,7 +4,7 @@
 
 Several checkouts, a couple of agent sessions, and you all build, deploy, and test against one cluster, one Docker daemon, one port 3000. Skram puts a lane in front of each shared resource so work queues instead of colliding. It is not CI and it never picks a machine for you; it is the queue for what you cannot sandbox.
 
-![skram tui: a running job and its log, a target launched from the Launch tab, and a hold in the Queue tab](docs/tui.gif)
+![skram tui: a running job and its log, a target launched from the Launch tab, a hold in the Queue tab, and the Visual tab's demo](docs/tui.gif)
 
 ## 30-second setup
 
@@ -55,7 +55,7 @@ Run 'skram logs -F' to follow output.
 
 `skram doctor` checks the machine and is the first thing to run after any config edit.
 
-`skram tui` opens the screen above. The cask installs shell completions, and `skram completion zsh` prints one on demand.
+`skram tui` opens the screen above: running jobs and their logs, every finished job, the queue, a [picture of the machine at work](docs/how-it-works.md#the-tuis-visual-tab), and a tab to launch from. `skram tui --visual --demo` plays the picture with nothing running. The cask installs shell completions, and `skram completion zsh` prints one on demand.
 
 Targets listed under `ephemeral:` (read-only ones such as `status`) run at once, with no queue ([ephemeral targets](docs/how-it-works.md#ephemeral-targets-and---now)). To let agents use skram, follow [agent setup](docs/agent-setup.md).
 
@@ -114,6 +114,8 @@ $ skram release
 Released (held by sam for 0s: upgrading the cluster)
 ```
 
+To keep one lane and leave the rest of the queue running, `skram hold --lane <lane> --for 40m --reason "…"` holds that lane for your own jobs and ends by itself.
+
 See [hold, drain, kill, cancel](docs/how-it-works.md#hold-drain-kill-cancel).
 
 ### An agent should not poll or guess
@@ -143,7 +145,8 @@ skram explain q_fe90f3ee
   "lane_pending": 0,
   "estimate": "no history for apps/test yet — this run seeds it (other apps targets average ~4s over 2 runs)",
   "queue_eta_seconds": 4,
-  "wait": "skram wait q_fe90f3ee"
+  "wait": "skram wait q_fe90f3ee",
+  "notes": []
 }
 wait: --timeout auto = 10m (estimate 4s, doubled, minimum 10m)
 apps/test J20261129_152539_6f2a3a  [failed] exit=1 (1s)
@@ -207,6 +210,8 @@ See [runners](docs/runners.md) and [splitting a suite across runners](docs/runne
 - **[Questions](docs/faq.md)**: worktrees, the source, what it sends anywhere.
 - **`skram workflow`**: several targets in dependency order under `workflows:`, queued as one job that holds every lane its steps need ([configuration](docs/config.md)).
 - **`skram estimate`**: what a command usually takes, and from which runs ([estimates](docs/how-it-works.md#estimates)).
+- **`skram events`**: the machine's journal of queue changes, job starts and ends, and what coding agents are doing ([the event journal](docs/how-it-works.md#the-event-journal-and-skram-events)).
+- **`skram visual`**: serve what the TUI's Visual tab draws as a JSON document, for another screen on your tailnet ([the Visual on another screen](docs/how-it-works.md#the-visual-on-another-screen)).
 - **`skram reap`**: reclaim Docker disk space so repeated image builds cannot fill the daemon's disk ([configuration](docs/config.md)).
 - **[`skram prune`](docs/config.md#logs_dir-and-queue_dir)**: remove old job directories, keeping running jobs and anything the queue refers to.
 - **`preflight:`**: check free disk, the project's `tools:`, and a Docker engine before a job starts ([`preflight:`](docs/config.md#preflight)).

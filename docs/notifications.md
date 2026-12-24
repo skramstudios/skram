@@ -7,8 +7,8 @@ notifications entirely.
 ## macOS setup
 
 macOS only shows completion notifications once `terminal-notifier` is
-installed and registered as a GUI app; the `osascript` fallback macOS falls
-back to is usually silent. One-time setup per machine:
+installed and registered as a GUI app; the `osascript` fallback Skram uses
+without it is usually silent. One-time setup per machine:
 
 ```bash
 brew install terminal-notifier
@@ -21,7 +21,7 @@ skram doctor                                            # [ok] notify: terminal-
 ## What `skram doctor` reports
 
 - `[ok] notify: terminal-notifier (queued jobs notify on completion; herdr inside a session)`
-- `[--] notify: terminal-notifier not on PATH; completion notifications use osascript, which macOS may not show`
+- `[--] notify: terminal-notifier not on PATH; completion notifications use osascript, which macOS may not show (docs/notifications.md)`
 - `[--] notify: disabled (SKRAM_NOTIFY=0); queued jobs will not notify on completion`
 - `[--] notify: no notifier on <os> (herdr inside a session only)` — Linux has no notifier backend yet
 

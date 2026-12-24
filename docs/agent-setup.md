@@ -59,8 +59,8 @@ runs, so a registration pointing somewhere else still reads as present.
 Restart the editor session after registering: a client reads its server list
 at startup.
 
-What the server then offers — six tools, two resources, the instructions it
-sends at connect time — is [the MCP page](mcp.md).
+What the server then offers — eight tools, three kinds of resource, the
+instructions it sends at connect time — is [the MCP page](mcp.md).
 
 ## 2. Write the agent files into a checkout
 
@@ -99,6 +99,10 @@ skram-chat: not on PATH, skipped
 A checkout where no project applies gets no Skram section: it is listed with a
 `SKIP` line, and that is not a failure. A file that cannot be written or removed
 gets an `ERROR` line and the command exits 1, however many others succeeded.
+
+A config with no `projects:` and no `repos:` is not a failure either: the
+command prints one `SKIP` line naming the config file, runs none of the other
+tools, and exits 0.
 
 Three files, and **none of them is committed**:
 
@@ -227,10 +231,9 @@ If the file already exists, add the entry to the existing `PreToolUse` list
 rather than replacing the file. Until it is there, `doctor` says:
 
 ```text
-[--] guard: no PreToolUse Bash hook running "skram agent guard" in ~/.claude/settings.json
+[--] guard: no PreToolUse Bash hook running "skram agent guard" in ~/.claude/settings.json (see docs/agent-setup.md in the skram repository)
 ```
 
-The line may carry a trailing note about where that hook usually comes from.
 The snippet above is all the check wants.
 
 A blocked command exits 2 with the reason on stderr, which is how Claude Code
@@ -292,6 +295,18 @@ it: each part of a `;`, `&&`, `||`, or `|` list, and what runs inside
   name only inside its own checkout** (or a worktree of it). Another repo's
   own `scripts/ops.sh` is not yours. A word holding an expansion (`$OPS`) is
   skipped, and globs are not expanded.
+- **A tool given by its absolute path is that tool.** `/usr/local/bin/docker
+  build` or `~/bin/kubectl apply` is judged as `docker` or `kubectl`, here and
+  over `ssh`, and `guard.allow` matches it with or without the path.
+- **`ssh` is for reading and debugging.** The command sent to the other
+  machine is judged too, with ssh's options skipped, as are a `bash -c` inside
+  it and a heredoc fed to `ssh <dest>` or `ssh <dest> bash`. Blocked there:
+  `kubectl` mutations, `docker build`, `compose up`/`down`, Docker clean-up,
+  and every `make`, `task`, or `just` call other than a dry run or a listing
+  (the guard cannot know which targets are read-only over there). Send the
+  work through the queue, with `skram run <project> <target> --runner <name>`
+  or `ssh <dest> skram run <project> <target>`. Reads, `skram` itself, a bare
+  `ssh <dest>`, and scripts run by path pass.
 - A command the guard cannot parse is allowed, with one line on stderr.
 
 The `make`/`task`/`just` rule and the allow list only apply to the projects
@@ -367,10 +382,24 @@ SKRAM_ACTOR=review-bot skram run apps test --json
 
 It flows through everything: the item, the job's `status.json`, `by_actor` in
 `skram status`, `cancelled_by` on a cancelled item, and the `actor` on a hold.
+It is also what a [lane hold](how-it-works.md#hold-drain-kill-cancel) compares:
+an agent run that holds a lane needs a `SKRAM_ACTOR` of its own, since
+`claude-code` names every session. Set it on each `skram hold` and `skram run`
+line; MCP `run` takes the actor of the server's environment, so send jobs
+through the shell while holding, unless the session was started with that name.
 The queue's processor exports the enqueuing actor into each job, so a job's
 own status names whoever asked for it, not the processor.
 
 ## The rules an agent reads on demand
+
+An agent that has only the binary (a fresh Mac, a runner, no MCP server) starts
+here. `--skill` prints the version, the rules below, the topics, and the command
+that lists a checkout's targets, as markdown. It needs no config file and writes
+nothing.
+
+```bash
+skram --skill
+```
 
 The rules `install-rules` writes are short, at most 60 lines: the loop, the
 guard, what `held`, `still_running`, `skipped` and `in_flight` mean, and what to
@@ -384,8 +413,8 @@ skram rules reasons      # one topic, as markdown
 
 An unknown topic exits 1 and names the topics. The MCP server serves the same
 text as `skram://rules/<topic>`. When a job fails because the machine was unfit
-(`disk_full`, `docker_down`, `missing_tool`, `missing_secret`, `setup_failed`,
-`start_failed`), `explain`'s `next` tells the agent not to enqueue it again and
+(`disk_full`, `docker_down`, `missing_tool`, `missing_secret`,
+`missing_credentials`, `setup_failed`, `start_failed`), `explain`'s `next` tells the agent not to enqueue it again and
 to report the machine and `reason_detail` to you.
 
 ## Picking up where the last session stopped

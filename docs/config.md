@@ -4,9 +4,11 @@ Skram reads one YAML file. This page lists every key it accepts, the default
 it uses when the key is absent, and what changes when you set it.
 
 The file is shared with the rest of the family: Skram reads `projects:`,
-`workflows:`, `reaper:`, `preflight:`, `retention:`, `repos:`, `logs_dir:`, and
-`queue_dir:`, and ignores every other top-level block except the removed ones
-at the end of this page. Only `projects:` is required.
+`workflows:`, `reaper:`, `preflight:`, `retention:`, `repos:`, `logs_dir:`,
+`queue_dir:`, `runners:`, `accept_runner_jobs:`, `agents:`, and `tui:`, and
+ignores every other top-level block except the removed ones at the end of this
+page. No block is required: a file without `projects:` loads, with nothing to
+run.
 
 - [Where the file is](#where-the-file-is)
 - [`projects:`](#projects)
@@ -16,6 +18,10 @@ at the end of this page. Only `projects:` is required.
 - [`retention:`](#retention)
 - [`repos:`](#repos)
 - [`logs_dir:` and `queue_dir:`](#logs_dir-and-queue_dir)
+- [`runners:`](#runners)
+- [`accept_runner_jobs:`](#accept_runner_jobs)
+- [`agents:`](#agents)
+- [`tui:`](#tui)
 - [Blocks another product owns](#blocks-another-product-owns)
 - [Keys that are now errors](#keys-that-are-now-errors)
 - [Checking the file](#checking-the-file)
@@ -121,7 +127,9 @@ against the same cluster.
 
 A name must match `^[a-z0-9][a-z0-9._-]*$`, so it can be used as a flag value
 and a JSON key. Anything else is refused at load. Names are sorted and
-de-duplicated.
+de-duplicated. `check` is taken: it is the lane a
+[runner check](runners.md#checking-a-project-there) runs on, so no project may
+hold a resource of that name, by `resource:` or by its own name.
 
 ### `ephemeral:`
 
@@ -174,6 +182,40 @@ build, or a cluster bring-up must run every time it is asked for, so it never
 belongs here. An ephemeral target on the list is ignored: it has no job to
 record.
 
+### `ledger_trees:`
+
+The paths a ledgered target's key is built from, for a target that reads only
+part of its repository.
+
+```yaml
+projects:
+  my-app:
+    path: ~/dev/my-app
+    script: ops.sh
+    ledger: [web-test, web-lint]
+    ledger_trees:
+      web-test: [web, package.json]
+      web-lint: [web]
+```
+
+Default: none — the key uses the git tree of the whole checkout. For a listed
+target it uses the hash of each named path at `HEAD` (`git rev-parse
+HEAD:<path>`) instead, so a commit that touches only other files leaves the
+target skipped. Likewise only an uncommitted or untracked file inside a named
+path keeps a green from being recorded, also for a job sent to a
+[runner](runners.md). [Inputs](#inputs) count as before, with their whole tree.
+
+Name everything the target reads, lockfiles and shared configuration
+included: a change outside these paths will not run it again.
+
+- Paths are directories or files, from the repository's root, and are taken
+  literally (no globs). `.` means the whole tree.
+- A path that `HEAD` does not hold refuses the run.
+- A target that is not in `ledger:`, an empty list, or a path that leaves the
+  repository fails the config load.
+- A target that reports `SKRAM_TESTED_TREES` reports the hashes of these
+  paths; a whole tree's hash never matches them.
+
 ### `lane_values:`
 
 Keep what a target produces for its resource, and hand it to every later job
@@ -210,17 +252,53 @@ machine, starts with the recorded variables in its environment. A variable
 the job's own `env:`, an input, `--env`, or a secret already sets is left as
 that says. The values are blanked in the receiving job's log, and `skram
 status` lists each resource's value names with the job, target and checkout
-that wrote them, never the values. Ephemeral targets neither write nor
-receive them.
+that wrote them, never the values (but see `lane_values_shown:` below).
+Ephemeral targets neither write nor receive them.
 
 A job sent to a [runner](runners.md) takes part on that runner's own lane
 (`kind-dev@mbp2`): its `$SKRAM_LANE_ENV` comes home with the job and is
 recorded here, and later jobs sent to the same runner start with those
 variables, passed in memory like secrets and never written to the runner's
-disk (Skram names them to the job's process in `SKRAM_LANE_NAMES` and removes
-that variable before the target runs). The runner must be new enough to take secrets in memory, or the job is
+disk (Skram names them to the job's process in `SKRAM_LANE_NAMES`, and the
+shown ones in `SKRAM_LANE_SHOWN`, and removes both before the target runs). The runner must be new enough to take secrets in memory, or the job is
 refused before anything is sent. Jobs here and jobs on a runner keep separate
 values.
+
+#### `lane_values_shown:`
+
+Say what a resource holds: the keys whose values are safe to print, such as
+the image tag a deploy left there.
+
+```yaml
+projects:
+  cluster:
+    path: ~/dev/cluster
+    script: ops.sh
+    resource: kind-dev
+    lane_values: kind-dev
+    lane_values_shown: [UI_IMAGE]
+```
+
+The producer writes the value as any other, after it succeeds:
+
+```bash
+echo "UI_IMAGE=$tag" >> "$SKRAM_LANE_ENV"
+```
+
+For a listed key, `skram status` prints the value, `status --json` (and the
+MCP `status` tool) adds `value` to its entry, and jobs that receive it keep it
+readable in their logs. Beside it are the job that wrote it, its project,
+target, actor, runner and time, and `checkouts`: the job's own checkout and
+each of its inputs, with the HEAD commit each was on when the job started
+(uncommitted changes are not marked). A value written by a Skram from before
+this has no `checkouts`.
+
+The list of the project whose job wrote the value counts, as your config
+reads now, so another project on the same resource need not repeat it. Do not
+list anything secret. `lane_values_shown:` needs `lane_values:`, and a key
+that is also the name of one of the project's `secrets:` (or of a run's
+`--secret`) is refused. In a job that has a secret with the same value, that
+value is still blanked.
 
 ### `setup:`
 
@@ -253,6 +331,27 @@ before an install, for one). `skram discover --json` shows it as `setup`.
 
 A name that is not a target in the project's file, or that is listed in
 `ephemeral:`, fails the config load, naming the project and the target.
+
+### `runner_check:`
+
+The project's own check of a [runner](runners.md#checking-a-project-there).
+
+```yaml
+projects:
+  my-app:
+    path: ~/dev/my-app
+    script: ops.sh
+    ephemeral: [preflight]
+    runner_check: preflight
+```
+
+Default: none. `skram runner check <name> --project my-app` sends this target
+to the runner as a job. Naming it is your promise that the target only reads:
+it takes no lease and runs beside the project's other jobs. It may also be
+listed in `ephemeral:`; the two keys are independent, and in a check the
+`setup:` target runs before it either way. A name that is not a target the
+project offers (see `expose:`) fails the config load; a project whose file is
+not on this machine is left alone.
 
 ### `expose:`
 
@@ -321,7 +420,7 @@ the terminal, `status`, `explain`, the ledger), each exact occurrence becoming
 characters is blanked only where it stands as a whole word. A multi-line value
 (a PEM key) is blanked whole and line by line, except its `-----BEGIN …-----`
 and `-----END …-----` lines. A value that a
-target transforms (base64, a prefix cut off) is not recognised.
+target transforms (base64, a prefix cut off) is not recognized.
 
 A name that is not `<namespace>/<NAME>`, two names with one `NAME`, and a
 `NAME` that is also a key of the project's `env:`, one of its
@@ -514,7 +613,8 @@ The [runner](runners.md#a-projects-default-runner) this project's jobs go to
 when a run names none: a key of the top-level [`runners:`](#runners) block.
 Empty (the default) runs jobs on this machine, and `--runner local` runs one
 here whatever the project says. A name that is not in `runners:` is a config
-error. An ephemeral target always runs here.
+error. An ephemeral target always runs here, except as the project's
+[`runner_check:`](#runner_check).
 
 ### `tools:`
 
@@ -549,8 +649,10 @@ the engine must answer and have room before the job starts. `skram discover
 looks for them on the runner the project defaults to.
 
 These checks apply to a `skram run <project> <target>` job. A
-[workflow](#workflows) job is checked only against the host disk floor, not
-for its steps' projects' `tools:` or Docker engine.
+[workflow](#workflows) job is checked against the host disk floor, and against
+the Docker engine only when a step's project names `docker` and sets an engine
+floor [of its own](#a-projects-own-floors). Its steps' projects' `tools:` are
+not looked up.
 
 ### `artifacts:` and `artifacts_limit:`
 
@@ -581,9 +683,17 @@ archive.
 
 `artifacts_limit` caps the archive (default `500MB`; units `KB`, `MB`, `GB`,
 `TB` are binary, so `1MB` is 1048576 bytes, and a bare number is bytes).
-Files are added in match order until the next one would pass it; the rest
-are left out, and one warning in the job's log names how many files and
-bytes and which ones. A job sent to a [runner](runners.md) is packed there
+When the matches are more than that, the files are taken in this order:
+
+1. Glob by glob, as `artifacts:` lists them. Put what you need most first
+   (`[test-results, playwright-report]` keeps the traces ahead of the report).
+   A file two globs match belongs to the first.
+2. Within a glob, the newest first by modification time, then by path.
+
+A file that would pass the limit is left out and the next one is tried, so one
+huge file does not take the smaller ones after it with it. One warning in the
+job's log says how much matched against the limit, how many files and bytes
+were left out, and names the first ten. A job sent to a [runner](runners.md) is packed there
 and its archive comes home with the rest of the job directory.
 
 `wait --json` and `explain --json` name the archive as `artifacts`, `status
@@ -659,8 +769,11 @@ blocks the ones that would bypass the queue: a project's ops script anywhere
 (unless the target is ephemeral), a `make`, `task`, or `just` target of a
 project that applies where the command runs and is backed by that file, and
 `kubectl` mutations, `docker build`, `compose up`/`down`, and Docker
-clean-up (`prune`, `rmi`; use `skram maintain`) anywhere. It
-fails open: anything it cannot judge is allowed.
+clean-up (`prune`, `rmi`; use `skram maintain`) anywhere. A command sent over
+`ssh` is judged too: the same `kubectl` and `docker` rules, and any `make`,
+`task`, or `just` call that runs something
+([agent setup](agent-setup.md#3-install-the-guard)). It fails open: anything it
+cannot judge is allowed.
 
 ```yaml
 projects:
@@ -811,8 +924,10 @@ the first failing step's.
 
 Repeated image builds fill the Docker disk. The reaper cleans the machine's
 whole Docker engine: it removes every image no container uses once it is old
-enough, whatever its tag, then prunes the build cache of every running builder by age and down to a cap. It touches the
-Docker engine on this machine only: no cluster runtime, no volume.
+enough, whatever its tag, then prunes the build cache of every running builder by age and down to a cap. Then it removes
+the anonymous volumes no container uses and the unused images inside running
+KinD nodes. It touches the Docker engine on this machine only, and never a
+named volume, a running container, or a remote registry.
 
 ```yaml
 reaper:
@@ -833,7 +948,7 @@ reaper:
 
 | Key | Default | What it does |
 | --- | --- | --- |
-| `enabled:` | `false` | turns on the automatic reaps: after a job matching `after_targets:`, and once before a job fails its [preflight](#preflight) on disk. It does not gate the command: `skram reap` runs either way |
+| `enabled:` | `false` | turns on the automatic reaps: after a job matching `after_targets:`, of a project's [`disposable_images:`](#disposable-images) after its successful jobs, and once before a job fails its [preflight](#preflight) on disk. It does not gate the command: `skram reap` runs either way |
 | `unused_after:` | `24h` | an image that no container uses, running or stopped, and that has been here longer than this, is removed, whatever its tag (a branch or lane tag, a timestamp, `latest`). A duration such as `12h` or `72h`, above zero. Age counts from when the image was built, pulled, or last tagged here, whichever is later, so a reproducible build stamped 1970 is as young as the day it arrived. An image exactly this old stays: it must be strictly older |
 | `keep:` | empty | `repository:tag` glob patterns (for example `localhost:6001/*:release-*`) that are never removed. `*` never crosses a `/`. An image with several tags is kept when any one of them matches |
 | `cache_budget:` | `20GB` | the cap on each running builder's build cache. Each builder is first pruned of cache unused for longer than `unused_after:`, then down to this size |
@@ -861,10 +976,10 @@ never passes `--delete-untagged`, which would also drop the child manifests of
 multi-arch images. While a process named in `registry.skip_while:` (an exact
 process name, checked with `pgrep -x`) is running, the whole registry step is
 skipped with one log line, so a push in flight never loses layers; `[]` never
-skips. A registry that answers 405 to a delete runs without delete enabled: the
-reap logs `delete not enabled` once and skips it, and [`skram doctor`](#reaper)
-names it; set `REGISTRY_STORAGE_DELETE_ENABLED=true` on the container and
-recreate it. Any other registry (a cloud registry, or one on another machine)
+skips. A registry that does not have deletes enabled is skipped before any
+request to it: the reap logs `deletes are not enabled` once, and
+[`skram doctor`](#reaper) names it; set `REGISTRY_STORAGE_DELETE_ENABLED=true`
+on the container and recreate it. Any other registry (a cloud registry, or one on another machine)
 is remote: the reap never calls it, whatever host an image's name carries, and
 only the local copies of its images are reaped as images. The reap that runs
 after a job does not touch registries, and neither does a manual `skram reap`
@@ -895,7 +1010,8 @@ go, and the rest of the engine is left to the usual reap. When one does name
 it, a single pass does both. A failed, killed or cancelled job removes nothing.
 An image a container uses stays, and so does one `keep:` matches. A job sent
 to a [runner](runners.md) removes them there, and the runner's own `keep:`
-wins. `enabled: false` here, or `SKRAM_REAP_DISABLE=1`, turns it off.
+wins. None of this happens unless this block has `enabled: true`, which is
+off by default, and `SKRAM_REAP_DISABLE=1` turns it off too.
 `skram reap --image <glob>` (repeatable, also `--runner`) removes matching
 images the same way now, along with the usual reap; the log marks each image
 removed as `disposable`, `--image` or `aged`. `--dry-run` lists them.
@@ -916,6 +1032,12 @@ and the step's total freed, read from `docker system df` once its figure stops
 falling. When the Docker engine keeps images in the containerd image store,
 build cache is held by the images built from it and is freed only once they are
 gone, so a prune that ran first would free nothing; the order is the fix.
+
+A builder that belongs to a Docker context other than the current one, as
+`default` does on Docker Desktop, is pruned through `docker --context=<name>`.
+When that context points at another machine's engine (anything but a local
+socket), the builder is left alone and the log says so. The closing line counts
+only the builders whose prune succeeded and names any that failed.
 
 On a [runner](runners.md), this section decides only whether a sent job reaps
 afterwards (`enabled:` and `after_targets:`). How a runner reaps, for that
@@ -954,26 +1076,6 @@ preflight:
 | `start_docker:` | `true` | for a project whose `tools:` names `docker`: when the engine does not answer, start it once before failing the job (see [Starting a stopped engine](#starting-a-stopped-engine)). `false` turns that off |
 | `docker_start_timeout:` | `2m` | how long that start and the wait for the engine to answer may take together, a duration such as `90s` or `3m` |
 
-### A soft floor
-
-Failing a job on a nearly full disk is a last resort, so there is a floor
-above it. When a job on this machine starts and the volume holding Skram's
-data directory has less free than `reap_below:`, or the Docker engine's
-storage has less than `docker_reap_below:`, Skram does not start the job. It
-queues one [`skram maintain`](troubleshooting.md) job ahead of it (the one
-already waiting, if there is one) and puts the job back at the head of its
-lanes right behind it. When maintenance has run, the job starts, and it is
-never sent back: if the disk is still low, it runs anyway, and below
-`min_free_disk:` it fails as `disk_full` as before.
-
-The job's log carries one line, `waited for maintenance <job> (<time>)`, and
-`skram explain` names that job; while the job waits, `skram queue list` and
-`skram status --json` show `waited_for` on it. A job that shares no lane with a
-project that uses Docker has nothing to wait for and runs. A job sent to a
-[runner](runners.md#a-runners-soft-floor) is judged the same way, against
-these floors, from what the runner's first answer measured.
-`SKRAM_REAP_DISABLE=1` in the processor's environment turns it off.
-
 The check is on with no `preflight:` block at all. It runs for every job
 except an [ephemeral target](#ephemeral), on the machine the job starts on:
 
@@ -995,6 +1097,68 @@ for example `this machine (studio) has 3.2GB free on the volume holding
 never waits for space to come back: free some (see
 [Running out of disk](troubleshooting.md#running-out-of-disk)) and run it
 again.
+
+### A project's own floors
+
+One figure does not fit every build. A project whose targets need more room
+raises the floors for itself:
+
+```yaml
+projects:
+  apps:
+    path: ~/dev/apps
+    script: ops.sh
+    tools: [docker]
+    preflight:
+      docker_min_free: 45GB
+      docker_reap_below: 55GB
+      targets: ['cluster-*', full-setup, gate]
+```
+
+`projects.<p>.preflight` takes `min_free_disk:`, `reap_below:`,
+`docker_min_free:` and `docker_reap_below:`, written as above, and an optional
+`targets:`, a list of globs naming the targets they apply to. With no
+`targets:` they apply to every target of the project; a target no glob matches
+is held to the machine's floors.
+
+A project can only raise a floor. A job is held to the larger of the machine's
+value (its default when the key is absent) and the project's, so where the
+machine has a floor off (`0`), any project value turns it on for those
+targets. A project value below the machine's is refused when the config loads,
+and so is a soft floor below the fail floor it sits above. Set the soft floor
+with the fail floor: one left below it never fires, and the job fails without
+first waiting for maintenance.
+
+The raised floors count everywhere the machine's do for that job: the failure,
+the wait for maintenance, and a job sent to a runner, which is judged against
+this machine's `preflight:` and the project's together. A workflow's job is
+held to the highest floors of its steps. The engine floors need `docker` in
+the project's [`tools:`](#tools). A `disk_full` from a raised floor says so:
+`… below preflight.docker_min_free 45GB, the project's floor
+(projects.apps.preflight.docker_min_free)`. `skram doctor` and `skram runner
+check` belong to no project and show the machine's floors.
+
+### A soft floor
+
+Failing a job on a nearly full disk is a last resort, so there is a floor
+above it. When a job on this machine starts and the volume holding Skram's
+data directory has less free than `reap_below:`, or the Docker engine's
+storage has less than `docker_reap_below:`, Skram does not start the job. It
+queues one [`skram maintain`](troubleshooting.md) job ahead of it (the one
+already waiting, if there is one) and puts the job back at the head of its
+lanes right behind it. When maintenance has run, the job starts, and it is
+never sent back: if the disk is still low, it runs anyway, and below
+`min_free_disk:` it fails as `disk_full` as before. A job also starts without
+waiting when a maintenance job for that machine finished in the last 30
+minutes.
+
+The job's log carries one line, `waited for maintenance <job> (<time>)`, and
+`skram explain` names that job; while the job waits, `skram queue list` and
+`skram status --json` show `waited_for` on it. A job that shares no lane with a
+project that uses Docker has nothing to wait for and runs. A job sent to a
+[runner](runners.md#a-runners-soft-floor) is judged the same way, against
+these floors, from what the runner's first answer measured.
+`SKRAM_REAP_DISABLE=1` in the processor's environment turns it off.
 
 ### Reaping once before failing
 
@@ -1048,7 +1212,7 @@ you can see which one a job reached. Ephemeral targets and projects without
 
 Skram measures the engine's storage for Docker Desktop (its disk image at
 the default location or the one set in its settings) and OrbStack (its
-`data.img`), and for a plain daemon on Linux whose data root is on the same
+`data.img.raw`, or `data.img` in an older one), and for a plain daemon on Linux whose data root is on the same
 machine. Any other engine (a remote context, a VM tool Skram does not know,
 a disk image it cannot find) is "not measured": only the answer is checked.
 
@@ -1123,10 +1287,11 @@ at least one path.
 
 | Key | Default | What it does |
 | --- | --- | --- |
-| `remote:` | none | the upstream: `owner/name` (GitHub assumed) or any git URL. It is matched against a checkout's `origin` after normalising, so the SSH and HTTPS spellings, with or without `.git`, are the same repo. Two entries may not name one remote |
+| `remote:` | none | the upstream: `owner/name` (GitHub assumed) or any git URL. It is matched against a checkout's `origin` after normalizing, so the SSH and HTTPS spellings, with or without `.git`, are the same repo. Two entries may not name one remote |
 | `paths:` | empty | checkouts on this machine. `~/` expands, `*`, `?`, and `[…]` match, and each path must be absolute. They identify a repo that has no origin, and they are the list `install-rules` and `doctor` walk |
 | `projects:` | empty | the projects that apply inside a checkout. Each must exist under `projects:`. A project whose `path:` is inside the checkout applies as well, without being listed |
 | `default:` | none | the project to pick when several apply. It must exist under `projects:` |
+| `color:` | worked out from the repo's name | the repo's color on the Visual tab of `skram tui`: `lime`, `cobalt`, `rose`, `cyan`, `magenta`, `jade`, or `violet`. Anything else is an error when the file loads, and the error lists the seven |
 
 What the block changes:
 
@@ -1214,11 +1379,57 @@ at the default path counts, read by the Skram that runs jobs there, and a
 missing or unreadable file accepts. See [Declining runner
 jobs](runners.md#declining-runner-jobs).
 
+## `agents:`
+
+```yaml
+agents:
+  transcripts: false
+```
+
+Default `true`. Each time the machine's event feed is read (`skram events`, or
+every few seconds while the Visual tab of `skram tui` is on screen or
+[`skram visual`](how-it-works.md#the-visual-on-another-screen) is being asked
+for its document), Skram first
+reads what is new in Claude Code's session transcripts on this
+machine (`~/.claude/projects`, or `$CLAUDE_CONFIG_DIR/projects`) and adds the
+agents' activity to the feed: sessions, prompts, slash commands, tool calls,
+subagents, background shells (that one started and ended, and its id), skills and
+turn ends. It copies only names and short labels: a tool's name, a file's base name, a command's first word, a subagent's type and
+description. Prompts, messages, tool input and tool output never enter the
+feed, with one exception: when an agent's `skram run` call (the `run` tool of
+the Skram MCP server, or a shell command `skram run …`) enqueues jobs, the
+call's entry carries the queue item ids it made (`item`, or `items` for several),
+so a queued job can be tied to the agent that queued it. Nothing else of the
+result is kept. `false` turns the reading off, and the Visual tab then shows no
+agents and every job in silver; `skram visual`'s document has no agents either.
+
+## `tui:`
+
+```yaml
+tui:
+  visual:
+    accent: '#ff5fd2'
+```
+
+The Visual tab of `skram tui` draws each machine its own scenery, worked out
+from the machine's name: `SKRAM_MACHINE` when it is set, else on a Mac its local
+host name (System Settings → General → Sharing), else its host name up to the
+first dot. The name gives the sky, the sun, the
+skyline and the trees. The same name always gives the same scenery.
+
+`accent:` replaces the scenery's accent color, for two machines that look too
+much alike: in the race the line of the horizon and the marks beside the road, in
+the office the machine's name. The sky and the sun stay, and so do the colors that mean
+something, such as a lane's, a pass and a failure. Write it as `'#rrggbb'`, in
+quotes, because `#` starts a comment in YAML. Anything else is an error when
+the file loads. It takes effect the next time `skram tui` starts. Unset by
+default.
+
 ## Blocks another product owns
 
-`vault:` and `tunnel:` belong to Skram Vault and Skram Tunnel. Skram reads
-neither and complains about neither, so one file can configure all three
-products.
+`vault:`, `tunnel:`, and `chat:` belong to Skram Vault, Skram Tunnel, and Skram
+Chat. Skram reads none of them and complains about none, so one file can
+configure all four products.
 
 ## Keys that are now errors
 

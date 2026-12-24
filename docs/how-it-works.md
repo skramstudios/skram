@@ -5,17 +5,20 @@ are, one JSON file holds the queue, and each job gets a directory of its own.
 Every command reads and writes those files directly, so one queue is shared by
 every shell, checkout, and agent on the machine with nothing to start first.
 
-This page covers the behaviour that `--help` cannot tell you: what is on disk,
+This page covers the behavior that `--help` cannot tell you: what is on disk,
 when the processor runs, how an item that needs two resources is scheduled,
 what a hold stops that a drain does not, what an ephemeral target really is,
 what `--on-error stop` cancels, where estimates come from, and what `wait`
 exits with.
 
 - [A job on disk](#a-job-on-disk)
+- [The event journal and `skram events`](#the-event-journal-and-skram-events)
 - [The queue file](#the-queue-file)
 - [The processor](#the-processor)
 - [Which project a bare `skram run` means](#which-project-a-bare-skram-run-means)
 - [Running in another checkout: `-C`](#running-in-another-checkout--c)
+- [Skram's flags and the script's: the bare
+  `--`](#skrams-flags-and-the-scripts-the-bare---)
 - [Per-job variables: `--env`](#per-job-variables---env)
 - [Lanes, and the rule for an item with two
   resources](#lanes-and-the-rule-for-an-item-with-two-resources)
@@ -26,7 +29,10 @@ exits with.
 - [When a job fails: `--on-error`](#when-a-job-fails---on-error)
 - [Estimates](#estimates)
 - [Attaching, waiting, and exit codes](#attaching-waiting-and-exit-codes)
+- [The TUI: `skram tui`](#the-tui-skram-tui)
+- [The TUI's Visual tab](#the-tuis-visual-tab)
 - [The dashboard](#the-dashboard)
+- [The Visual on another screen](#the-visual-on-another-screen)
 - [The metrics stack](#the-metrics-stack)
 
 ## A job on disk
@@ -52,6 +58,7 @@ Every job gets a directory named after its job id, under the logs directory
                  ended, exit code, duration, failure reason
   artifacts.tar.gz   the files the project's artifacts: globs matched and
                  the job wrote, when it has any (see config.md)
+  nested/        a failed job's copies of the logs its output named
 ```
 
 The job id is the date and time the job started plus a random suffix, so a
@@ -79,13 +86,83 @@ to, and a directory with no readable `status.json` are always kept. Beyond the
 age cutoffs, `retention.max_size` caps the total: the oldest completed jobs go
 first, then the oldest failed ones.
 
+### Logs a job names: `nested/`
+
+A build often writes its own log and prints only where. When a line of a job's
+output contains `(log: <path>)` and the job fails or is killed, Skram copies the
+end of that file into `nested/` in the job directory, so the cause is still
+there after the tool that wrote it has rotated it away:
+
+```text
+[build] ui failed (log: ~/build-logs/gradle-114252.log)
+```
+
+- `~` is the home directory of the machine that ran the job; a relative path is
+  read from the folder the target runs in.
+- The last 1MB of each of the first 10 distinct paths is kept, first mention
+  first, without color codes, with the job's secrets blanked and with the same
+  redaction of passwords and tokens as the job's own log.
+- A log whose last line alone is over 1MB is skipped with a warning.
+- A path that does not exist, or is not a regular file, is skipped with one
+  warning in the job's log. A green job copies nothing.
+- A job sent to a [runner](runners.md) brings its copies home.
+- If a job with secrets or lane values is killed so hard that its own
+  process cannot finish (`SIGKILL`, out of memory), nothing is copied: there is
+  no longer anything that knows what to blank.
+- A [workflow](config.md#workflows) job copies none.
+
+`explain` shows each path with the tail of its copy, and `logs --nested` prints
+one:
+
+```bash
+skram explain <item-or-job>            # includes each nested log's last lines
+skram logs <job-id> --nested           # list them; print it when there is one
+skram logs <job-id> --nested 2         # print the second
+```
+
+## The event journal and `skram events`
+
+Each machine also keeps one journal of what happened, in order: an item
+enqueued, started, cancelled, requeued or removed; a hold set or released; a
+lane hold set, released or ended;
+drain on or off; a job's start and end (status, exit code, duration, reason);
+and any job output line that begins `::skram-event::` followed by one JSON
+object, which becomes a `mark` entry carrying that object as `data`. It sits in
+`journal/` beside `queue.json`, in 4 MiB segments of which the newest eight are
+kept. Entries are one JSON object per line with a `seq`, a `ts` and the
+`machine`.
+
+Agent activity joins it too. Each time `skram events` reads the journal, it first
+adds what is new in Claude Code's session transcripts on this machine: sessions,
+prompts, slash commands, tool calls, subagents, background shells, skills and
+turn ends, as names and short labels, never prompts, messages or tool output
+(`agent.*` kinds; see [`agents:`](config.md#agents) to turn it off).
+
+`skram events` reads it. Nothing is queued; it runs at once:
+
+```bash
+skram events --json                     # a recent window and the cursor after it
+skram events --since 9f3a1c04d2be:1204 --json   # what is newer than that cursor
+skram events --follow --json            # stream new entries, one JSON object per line
+skram events --follow                   # the same stream as one compact line per entry
+skram events                            # one compact line per entry, then "next: <cursor>"
+```
+
+The answer is `{entries, next, more}`. The cursor is opaque: pass the last
+answer's `next` as `--since`. One answer holds at most `--limit` entries
+(default 500, at most 5000) and 512 KiB; `more: true` says the cap cut it short,
+so ask again at once. Nothing new returns an empty `entries` and the same
+cursor. A cursor older than the journal keeps, or from a journal that began
+again, exits 3 and prints `{"gone": true, "oldest": "<cursor>", "entries": [],
+"next": "<cursor>"}`; start again from `oldest`.
+
 ## The queue file
 
 The queue is one JSON file and a lock beside it:
 
 ```text
 ~/.local/share/skram/queue/
-  queue.json            the queue: the hold, the processor's PID, every item
+  queue.json            the queue: the holds, the processor's PID, every item
   queue.lock            the advisory lock taken before any read-then-write
   processor.lock        held by the processor for its whole life; a second one exits
   queue-processor.log   the processor's own output
@@ -113,7 +190,7 @@ queue. That is the entire concurrency mechanism.
 
 When the queue is idle and has grown past 100 items, the next enqueue moves it
 into `queue-history/` and starts a fresh one; `skram queue reset` does the same
-on demand. Archived items stay readable — `skram explain` looks in the history
+on demand. Holds carry over. Archived items stay readable — `skram explain` looks in the history
 as well as the live queue.
 
 `skram queue add` writes an item into the file directly. Its argument is the
@@ -263,8 +340,10 @@ worktree's own file for that repo's projects, so a target only that branch
 has is listed, and it prints the checkout it read from; `discover --json`
 gives it as `checkout`, with `path` and `file` the checkout's. `discover -C
 <dir>` names the checkout explicitly, once per repo, and each project reads
-the one that is its checkout. The MCP `discover` tool and the
-`skram://projects/<name>` resource always read the configured `path:`.
+the one that is its checkout. The MCP [`discover`](mcp.md#discover) tool never
+follows a directory: it reads the configured `path:` unless its `checkout` or
+`checkouts` names another. The `skram://projects/<name>` resource always reads
+the configured `path:`.
 
 `skram workflow run` follows the checkout step by step: a step runs there when
 its project's repo is the checkout's, and in its `path:` otherwise, and each
@@ -296,6 +375,30 @@ checkout or in the configured path. An input's directory gone at that point
 fails the job the same way, naming the input's variable. It is a failure
 like any other, so `--on-error stop` cancels the rest of its lanes. A
 checkout removed while its job is running is simply that job's own failure.
+
+## Skram's flags and the script's: the bare `--`
+
+Skram reads its own flags before the project or after the target, in either
+form (`--env A=1` or `--env=A=1`), up to a bare `--`. Everything else, and
+everything from the `--` on, goes to the target as you typed it, the `--`
+included:
+
+```bash
+skram run my-app test --need-greens=2 --json -- --scope=auth --json   # the second --json is the script's
+```
+
+`-C` also takes its directory attached (`-Cdir`, `-C=dir`), so a target's own
+argument spelled that way goes after a `--`. A `skram run -- <project> <target>
+-f` is refused: a flag of Skram's behind a leading `--` is read by nobody.
+
+Skram's flags are `-f`/`--foreground`, `--now`, `--json`, `--on-error`,
+`-C`/`--checkout`, `--env`, `--secret`, `--runner`, and `--need-greens`, plus
+`--force` on a target in [`ledger:`](config.md#ledger) (elsewhere a `--force`
+after the target is the script's). A flag that takes one value and is given
+twice keeps the last. When the script's arguments end in `--json` or `-f`,
+`run` says on stderr that they went to the script, since they were most likely
+meant for Skram. The MCP `run` tool reads its [`args`](mcp.md#run) the same
+way.
 
 ## Per-job variables: `--env`
 
@@ -339,7 +442,7 @@ estimate keys, so a job with `--env` shares its target's history.
 
 `--secret NAMESPACE/NAME` gives one job a secret by name, on top of the
 project's [`secrets:`](config.md#secrets). It repeats, before or after the
-project and target, is read from the machine the job starts on, and is
+project and target, is read on the machine that queues the job, and is
 exported to the target under `NAME`; the value is never stored (see
 [`secrets:`](config.md#secrets)). A name that is also an `--env` key is
 refused. Pass the name only; a value never belongs on the command line.
@@ -408,6 +511,7 @@ Four different things stop work, and they are not interchangeable.
 | | What it stops | What it lets finish | How it ends |
 |---|---|---|---|
 | `skram hold` | the whole queue, for everyone | the running jobs | only `skram release` |
+| `skram hold --lane` | one lane, for everyone but its owner | the running jobs, and the owner's | by itself at its end, or `skram release --lane` |
 | `skram queue drain` | the processor starting anything new | the running jobs | the next enqueue |
 | `skram kill` | one running job | nothing | — |
 | `skram queue cancel` | one pending item | — | — |
@@ -435,6 +539,52 @@ pass; the hold is stored in `queue.json`, so it outlives that processor and any
 reboot. `skram release` clears it and starts a processor again if anything is
 pending.
 
+**A lane hold** keeps one lane for one owner's jobs until a set time. Use it
+when a run needs what is on a shared resource to stay as it is, such as the
+image it is measuring, while other people and agents go on queueing work:
+
+```bash
+export SKRAM_ACTOR=ui-eval
+skram hold --lane cluster --for 40m --reason "measuring the ui image"
+skram run my-app test                 # the owner's own jobs run
+skram release --lane cluster          # done early
+```
+
+Anyone else who enqueues on that lane meanwhile is told:
+
+```text
+Queued my-app/deploy (item q_5c0e77d1, 1 pending)
+HELD: lane cluster held by ui-eval until 15:10:00 (39m left): measuring the ui image — starts by itself when the hold ends
+```
+
+- **The owner** is an actor name: yours (`SKRAM_ACTOR`, else your login), or
+  the one `--owner` gives. A job is the owner's when it was queued under that
+  name. `claude-code` and `cursor` are refused, because every session of those
+  tools has the same name: give each run its own `SKRAM_ACTOR`.
+- **The end** is required: `--for 40m`, or `--until` with a clock time
+  (`15:10`, its next occurrence) or an RFC 3339 time, at most 4 hours away. The
+  owner runs `skram hold --lane` again to change the reason or the end. At the
+  end, what waited starts with nobody doing anything, so a session that died
+  never keeps a lane for good.
+- **Releasing it** is the owner's. `skram release --lane <lane> --force` lifts
+  someone else's, and is meant for a person.
+- **The lane** is a name `skram wait --resource` takes: a resource, or
+  `<resource>@<runner>` for jobs sent to a [runner](runners.md). An item that
+  needs several lanes waits while any of them is held by someone else, and
+  later items on its other lanes may go ahead of it. A failure under
+  `--on-error stop` leaves a waiting item in the queue.
+- **While you hold a lane**, queue your own jobs from a shell that has the
+  owner's name: `SKRAM_ACTOR=ui-eval skram run …`. An export does not carry to
+  another shell, and an MCP server takes its actor from the environment it was
+  started in.
+- With `--json` the enqueue reports `"held": true` and a `hold` with the
+  `lane`, `owner`, `reason` and `until`; `skram status` lists every lane hold,
+  as `lane_holds` with `--json`.
+
+A lane hold is about this machine's queue only. A job sent here from another
+machine's queue still runs, and an ephemeral target never waits. A `skram hold`
+on the whole queue stops the owner's jobs too.
+
 **A drain** is the one-shot version: the processor finishes the jobs it is
 running, starts nothing new, and exits. Pending items stay queued and the flag
 is consumed as the processor goes, so the very next enqueue starts a processor
@@ -456,6 +606,8 @@ directory:
 skram queue cancel q_866bfad7      # one item
 skram queue clear                  # every pending item
 ```
+
+Over MCP, the [`cancel` tool](mcp.md#cancel) withdraws one item the same way.
 
 ## Ephemeral targets and `--now`
 
@@ -504,10 +656,11 @@ The key is what the job tested and how: the git tree (`HEAD^{tree}`) of the
 job's checkout and of each of the project's [inputs](config.md#inputs), read
 when the job starts, then the project, the target, and its arguments. The
 arguments keep the order you gave them; only Skram's own flags are left out
-(`-f`, `-C` with its directory, `--env` and `--runner` with their values,
-`--force`, `--need-greens`). So the same commit in another worktree, on a
+([those before a bare `--`](#skrams-flags-and-the-scripts-the-bare---)). So the same commit in another worktree, on a
 runner, or with its own `--env`, is the same key; a new commit in the
-checkout or in an input, or different arguments, is a new one. Unlike an
+checkout or in an input, or different arguments, is a new one. A target with
+[`ledger_trees:`](config.md#ledger_trees) is keyed on the named paths of the
+checkout instead of its whole tree. Unlike an
 [estimate](#estimates) key, flags are not sorted: `--grep A --project B` and
 `--project A --grep B` test different things. The same arguments in another
 order are another key too, which costs at most one extra run, never a wrong
@@ -515,11 +668,11 @@ skip.
 
 A job is recorded green when it exits 0 and every tree was clean when it
 started: no uncommitted change and no untracked file that is not ignored, in
-the checkout or inside any git submodule initialised in it. A
+the checkout or inside any git submodule initialized in it. A
 job whose script fails on clean trees is recorded red; a killed or cancelled
 job, or one whose runner was lost, is neither. So is a job that failed with an
 environment reason (`disk_full`, `docker_down`, `missing_tool`,
-`missing_secret`, `setup_failed`, `start_failed`), whether Skram found it before the target
+`missing_secret`, `missing_credentials`, `setup_failed`, `start_failed`), whether Skram found it before the target
 started or the classifier read it in the job's output: the machine was unfit,
 not the branch, so the key's streak and flakes stay as they were and `skram
 explain`'s `ledger` section says nothing was recorded. Fix the machine, then
@@ -581,8 +734,7 @@ queueing another, and exits with its code. `--force` queues one more anyway.
 Asking again once the count is met, or while it is in flight, never adds a
 job, so a gate can be re-sent safely, after a lost session for example.
 `--need-greens` goes where `--force` does; on a target off the ledger it is
-refused (after the target it is the target's own
-argument). Every other argument stays in the key, so a green of
+refused, wherever it sits before a bare `--`. Every other argument stays in the key, so a green of
 `test --fast` never counts toward a gate on `test`.
 
 A red right after a green on the same key is a **flake**: it broke a streak,
@@ -592,6 +744,10 @@ the red that ended the streak counts. A run queued while the key's streak is
 broken says so on stderr, a skip report counts the key's flakes (`flakes`),
 and `skram explain` on any job of the key lists them (`ledger.flakes`: job id
 and when; `ledger.flake` on the red itself).
+
+The lines `run` prints to stderr about a queued run (a dirty tree, so its
+green is not recorded; the count toward `--need-greens`; a broken streak) are
+also `notes` in `run --json` and the MCP result, `[]` when there are none.
 
 ### Reporting what a job tested: `SKRAM_TESTED_TREES`
 
@@ -648,6 +804,10 @@ failure ahead of it in its lane too, so it is not cancelled. A pending item
 with no `--on-error` of its own, and one enqueued outside any project, still
 follow the queue default and are cancelled as above.
 
+An item that another owner's [lane hold](#hold-drain-kill-cancel) is keeping
+waiting is not cancelled either: it was passed over, not queued behind the job
+that failed.
+
 A cancelled item records what cancelled it, so `skram queue list`, `skram wait`,
 and `skram explain` all say "after failure of q_…" rather than leaving you to
 guess. After a failure, `skram explain` is the fastest way back: it prints the
@@ -672,8 +832,8 @@ skram estimate my-app deploy             # a target that has never run
 ```
 
 ```text
-key: [docker-app, build, api, --scope]
-estimate: ~2s  (from 2 runs · target; matched [docker-app, build]; local samples; last run 11s ago)
+key: [my-app, build, api, --scope]
+estimate: ~2s  (from 2 runs · target; matched [my-app, build]; local samples; last run 11s ago)
 ```
 
 So a flag combination you have never used inherits the target's history, and a
@@ -757,14 +917,292 @@ directly in a script. Four other codes are Skram's own:
 | 1 | the job ended in a state Skram could not read |
 
 A timeout is worth distinguishing from a failure: the item may simply be
-behind a hold, and on a timeout `wait` says so, naming who holds the queue and
-why. A job you stop with `skram kill` is recorded as killed, with exit code
+behind a hold, and on a timeout `wait` says so, naming who holds the queue (or
+the lane, and until when) and why. A job you stop with `skram kill` is recorded as killed, with exit code
 137, in its `status.json` and its queue item, so `status`, `queue list`,
 `explain`, and `wait` all say `killed`, and `wait` and `run -f` exit 137 for
 it. A job any other signal ends — the kernel's out-of-memory killer, a `kill`
 from another shell — is recorded the same way, with `reason: signal` and the
 signal's name (`SIGKILL`) as `reason_detail`, which `skram explain` shows. A
 target that exits 137 on its own is a plain failure.
+
+## The TUI: `skram tui`
+
+Five tabs, switched with `1` to `5`, `Tab`, or `Ctrl`+arrows (on Launch, `Tab`
+moves between its lists); `?` lists the keys of the one you are on. Every tab
+fits the pane it is in: a narrow pane drops the less important columns and
+shortens long names, and never cuts a word. A log is never shortened: its lines
+wrap to the pane.
+
+| Tab | Shows |
+|---|---|
+| `1` Jobs | the running jobs (they scroll past about a third of the tab), the selected job's log as it is written, and the last three finished; `l` opens a log that output names as `(log: <path>)` |
+| `2` History | every finished job, the last to finish first; type to filter, a failed job's reason on its row (shortened in a narrow pane), `Enter` for its log |
+| `3` Queue | what waits and who sent it, and a line per lane that is held (owner, time left, reason) or has `lane_values_shown:` values (each `KEY=value`, the job that wrote it and its checkout); reorder, remove, drain; `h` holds one lane or all of them, `r` releases |
+| `4` Visual | the same machine as a picture, a race or an office (below) |
+| `5` Launch | pick a project, a target and its arguments, and queue it |
+
+Launch's args field takes what `skram run` takes after the target: `--env`,
+`--secret`, `-C`, `--on-error`, `--need-greens`, `--force` and `--runner`, with a
+bare `--` ending them; the rest goes to the script. It is split at spaces and
+only `"double quotes"` group: an open one, an empty `""`, and a `'` that opens a
+word or follows `=` are refused (one inside a word, or inside double quotes, is
+typed as it stands). An unquoted `~` or `~/…` is your home, as in a shell. The
+footer shows the run as it would be queued, or why it is refused, and `Enter`
+checks it again: a green ledger key is skipped there, as on the command line.
+`-f` and `--json` are refused, and so are args that would turn an ephemeral
+target into another one (`db` with `reset`, beside a `db-reset`).
+
+## The TUI's Visual tab
+
+A picture of the machine at work, in any size of pane, in one of two themes: the
+race, on a road at dusk, or the office, one open floor. It shows and does
+nothing else: no key on it changes the queue.
+
+`t` on the Visual tab turns to the next theme, in full screen too, and Skram
+remembers the pick on this machine (`tui-state.json` in its data directory,
+`~/.local/share/skram`). The first time, it is the race. To see one theme for a
+single run, which neither reads nor changes the remembered pick:
+
+```bash
+skram tui --visual --theme office
+skram tui --visual --theme race
+```
+
+### The race
+
+The road is seen from the side.
+
+- **Cars** are jobs, one each, and all of them drive. Those in the pack on the
+  left are waiting. Cars of one lane keep the order they start in, the next one
+  nearest the front; cars of different lanes pass each other. More than fit
+  become a number at the back.
+- **Out ahead of the pack** are the running jobs: a car is as far on its way to
+  the arch as the job is through its usual duration, give or take a quarter of
+  the car's length. A car takes any lane painted on the road that is free, and
+  goes round a slower one; only the far one is spoken for, while a city bus is
+  out. With many jobs, running or waiting, or many subagents, the cars get
+  smaller, so that all of them show.
+- **A new job** drives up an on-ramp and joins the back of the pack. One that
+  starts before a ramp has come by drives in from the left.
+- **A job sent to a runner** rides at the back of the pack while it is sent and
+  prepared, and goes out ahead once it runs there.
+- **At the arch** a green flash is a pass. A car that stays there in a steady
+  light is a job past its usual duration.
+- **Today's score** is the crowd on the sidewalk at the arch, which grows with
+  each job that passes and loses a block at each failure, and a billboard that
+  passes now and then with one of the last few finished jobs, framed green for a
+  pass and red for a failure. Today begins at midnight, or when work comes back
+  after a night, whichever is later.
+- **A car that turns red** is a failed job: it rolls off the road and slides out
+  of the picture, an ambulance comes through the traffic, and an orange tow truck
+  rides behind the pack with the wreck. The truck leaves once that lane starts a
+  job, after at least a minute, or after five minutes. A number on its bed counts
+  more wrecks than there are trucks. Open the tab after a failure and the truck
+  is there too, while it would still be out.
+- **A gray car that pulls over** is a job that was killed. It slides out of the
+  picture too, and nothing comes for it.
+- **A black and white cop car ahead of the pack** is a held queue: nobody passes
+  it, while running jobs drive on ahead. It takes an exit once the queue is
+  released.
+- **Striped barriers on the verge** are a draining queue: nothing new starts.
+- **A street sweeper** is a maintenance job (`skram maintain`), waiting in the
+  pack or out ahead like any job.
+- **A delivery scooter** that pulls up below a building is your own prompt to
+  that agent. Skram reads only when you sent it, never what it said.
+- **Colors** go by repo, a worktree counting as its repo: an agent's building and
+  the cars of the jobs it sent share one color, whichever project the jobs are
+  of. Each lane is its own shade of that color, and so is its row in the key. A
+  job no agent sent, from a shell or by Skram itself, is silver in every lane,
+  and so is every job with `agents.transcripts: false`. A new job is silver for
+  a few seconds, until Skram has read which agent sent it. A repo's color comes
+  from its name, or from [`color:`](config.md#repos) in the config. There are
+  seven, so with more repos some share one.
+- **Buildings** are Claude Code agents working on this machine, each under its
+  name. A lit window is a running subagent, and the brightest one a skill in
+  use; a short pane has no windows. A few dim windows that stand for nothing go
+  on and off now and then.
+- **The light on a building's spire** says how its agent is doing: green while
+  it works, dim green while it waits on background work (subagents, or a shell
+  command left running), soft blue for ten minutes once it has finished, then
+  gray. The building leaves an hour after its turn ended.
+- **An amber disc in the sky**, with the "cool S" in it, is an agent with a
+  question box or a plan approval open, waiting for you; its building throws a
+  beam up to it where there is sky enough, and else the disc sits on the spire.
+  It stays until you answer, for up to four hours. Nothing blinks or pulses. A question typed as
+  plain text looks finished, and a permission prompt looks like work.
+- **More agents than fit:** those asking come first, then those at work, and the
+  rest are counted. Skram learns of agents from Claude Code's session
+  transcripts and keeps names and states, never what was said;
+  `agents.transcripts: false` in the [config](config.md) turns that off, and the
+  buildings go.
+- **City vehicles** are those subagents again, out on the road, each with a
+  light bar in its agent's color. One drives in from the left when its subagent
+  starts and leaves when it is done, and it is livelier while the subagent runs
+  tools than while it waits.
+  - A **city bus** is an `Explore` subagent. It keeps to the far lane, which the
+    cars leave to it. It runs express while its tools run; while it waits it
+    pulls in at one bus stop after another. An express that comes up behind a
+    waiting bus pulls out into the next lane, gets by and goes back in.
+  - A **helicopter** is a `Plan` subagent: it hovers over the pack and, while its
+    tools run, sweeps out ahead and back.
+  - A **cop car** is a reviewer (any type with "review" in its name): it tails one
+    of its agent's cars and now and then pulls alongside. With none on the road
+    it roams.
+  - A **van** is a `general-purpose` subagent, a **motorcycle** any other type.
+- **The key** says what the cars are, one row a lane, in the lane's color,
+  under the picture, or beside it in a short pane: the lane, what runs, the time
+  it has taken against its usual duration, how many wait and what is next, how
+  the lane's last job ended, and who sent the running one (the Claude Code agent
+  where it can be told, else whoever enqueued it). With nothing running the row
+  says how the last job ended and who sent that one. A smaller pane says less:
+  the lane and what runs stay longest, and lanes with no row to stand on are
+  counted, those with a running job being the last to lose theirs. A very narrow
+  short pane has no key.
+  Each Claude Code agent has a row under the lanes': whether it is working,
+  waiting, finished or asking you something and for how long, the skill it uses,
+  its subagents by type and how many of its jobs wait or run. Where room runs
+  short these rows give way first, but an agent with a question keeps one line,
+  and a lane's second line makes room for it.
+- **The speed** at which the world goes by is how much is running.
+- **A train or a plane** in the sky means nothing. They pass more often when the
+  machine is quiet.
+- **Fireworks** are ten passing jobs in a row, and **a blimp** is the day's
+  fiftieth job.
+- **Night** falls once nothing waits and nothing has run for an hour: a moon, more stars,
+  an empty road passing slowly, and one dim line that names the last job, how it
+  ended and how long ago. Agents keep their buildings and lights. The next job
+  brings the day back.
+- **The scenery** is the machine's own, worked out from its name, so two machines
+  look different; `tui.visual.accent` in the [config](config.md) changes a color
+  when two look alike.
+
+A smaller pane shows less of the race. It gives these up in turn:
+
+1. The train and the plane.
+2. The fireworks and the blimp.
+3. The billboards, then the crowd.
+4. The windows.
+5. The names on the buildings.
+
+The cars, the city vehicles, the spire lights, the amber disc and the start of
+each key row stay the longest.
+
+### The office
+
+One open floor, seen straight on from a raised angle, with the machine's city in
+the windows along the back wall. It shows the same jobs and agents as the race,
+by the same rules for colors, names, times and what counts as more than fit.
+
+- **A glass office** is one Claude Code agent's, its name over the door. The
+  screen and the tint of the glass say how the agent is doing: green while it
+  works, dim green while it waits on background work, soft blue for ten minutes
+  once it has finished, then gray as it goes home. The office empties an hour
+  after its turn ended.
+- **An agent with a question box or a plan approval open** walks out on the
+  floor, arms up, under the amber disc with the "cool S" in it, and stays until
+  you answer. Where the floor has no room, it stands at its desk and the disc is
+  over its office. Amber means this and nothing else.
+- **Subagents** walk in and work in their agent's color: an `Explore` one walks
+  to the shelves and back, a `Plan` one stands at the whiteboard, a reviewer
+  holds a clipboard by its agent's door or goes along with one of its agent's
+  jobs, a `general-purpose` one sits at an open desk, and any other type stands
+  at one. A lit monitor is a tool call open, and an open book on an agent's desk
+  is a skill in use.
+- **Jobs** are parcels, each carried by a gray courier, in the color of the agent
+  that sent it and the shade of its lane. Waiting ones stand in a group by the
+  water cooler, the next to start nearest the floor. A running job's courier
+  crosses the floor to the elevator, as far along as the job is through its
+  usual duration, and one past it waits at the doors. One sent to a runner stays
+  at the back of the group until it runs there. A number counts those there is
+  no room for.
+- **The elevator** takes a job that passed, under a green light.
+- **A red parcel** is a failed job: its courier drops it, a coworker in a white
+  vest runs in, and it then waits on a hand truck at the back of the group until
+  that lane starts a job, after at least a minute, or for five minutes. A gray
+  parcel is a job that was killed, and its courier walks out.
+- **A rope** that keeps the group back is a held queue, and **a striped sign** by the
+  elevator a draining one.
+- **A janitor with a cart** is a maintenance job (`skram maintain`). **A
+  messenger** who leaves a note at an agent's door is your own prompt to that
+  agent; Skram reads only when you sent it, never what it said.
+- **The wall chart** is today's score as one bar, which grows with each pass and
+  drops at a failure. **The wall screen** steps through the last few finished
+  jobs, framed green for a pass and red for a failure.
+- **The key** is the race's: a row a lane, and a row an agent.
+- **The speed** at which people move is how much is running.
+- **In the windows**, the train, the plane, the fireworks and the blimp mean what
+  they mean in the race, where the windows are tall enough to show them.
+- **After hours**, once nothing has run or waited for an hour, the desk lamps go
+  off, the city lights up, a guard walks the floor with a torch, and one dim line
+  names the last job. While the machine is quiet, somebody may come to water the
+  plants. The plants and the fish tank mean nothing.
+- **The paint** on the walls and the floor is the machine's own, worked out from
+  its name; `tui.visual.accent` in the [config](config.md) colors the machine's
+  name.
+
+A smaller pane shows less of the office, and people get smaller before anybody is
+left out. It gives these up in turn:
+
+1. The plants and the fish tank.
+2. The wall chart and the wall screen.
+3. The offices' glass and furniture, leaving the desks.
+4. The windows.
+5. The names.
+
+As a pane narrows, the way in and the elevator leave the back wall for its
+sides, the elevator's doors shrink, and then the shelves, the whiteboard and the
+water cooler go.
+
+### In both themes
+
+`?` on the Visual tab opens its legend: what each mark and color means. A pane
+too small for all of it splits it into pages, the marks that matter most first:
+`?` turns the page, and closes the legend after the last one. `Esc` or any other
+key closes it at once.
+
+`f` shows the picture full screen, with no tab bar and no footer; `f` or `Esc`
+brings them back, and `q` quits. The number keys, `Tab` and `Ctrl`+arrows still
+switch tabs: the other tabs keep their bar, and coming back to the Visual is full
+screen again. To start there, for a pane that only watches:
+
+```bash
+skram tui --visual
+```
+
+To see the Visual with nothing running, play its demo. It shows a made-up
+machine at speed, with a failure, open questions, a held queue and a draining
+one, and it repeats. It needs no config, reads no queue or transcript, and
+writes nothing. `q` quits.
+
+```bash
+skram tui --visual --demo
+skram tui --visual --demo --theme office
+```
+
+`t` turns themes in the demo too, and the pick is not kept.
+
+The Visual tab of `skram tui` draws its picture in colored characters (half
+blocks and braille dots), so it needs a UTF-8 terminal with a font that has
+them, and color:
+
+| Terminal has | The Visual shows |
+|---|---|
+| 24-bit color | the picture as designed |
+| 256 colors | the same picture, each color the nearest of the 256; gradients turn into bands |
+| fewer, or `NO_COLOR` is set | one line: it needs a 256-color terminal |
+
+Skram reads this from `COLORTERM` (`truecolor` or `24bit` means 24-bit) and
+`TERM`, as the rest of the TUI does.
+
+Inside tmux, what you see also depends on the terminal tmux is attached to: tmux
+turns 24-bit color into 256 for one it does not know to have it, with its own,
+grayer choice of colors. If your terminal has 24-bit color and tmux does not
+know, add this to `~/.tmux.conf`, then detach and attach again:
+
+```
+set -as terminal-features ',*:RGB'
+```
 
 ## The dashboard
 
@@ -784,17 +1222,74 @@ Starting it detaches a child process and returns; the URL, the port, the PID,
 and the mode are written to `dashboard-state.json` in the data directory, and
 that file is what `status` and `stop` read. The child's own output goes to
 `dashboard.log` beside it. One dashboard runs at a time: starting a second
-reports the first.
+stops the first.
 
 The URL carries a token, and every request needs it, so a link is only as
 private as you keep it. `--no-auth` turns that off, which is only sensible on
 a network you trust. Without `--local`, Skram opens an
 [ngrok](https://ngrok.com) tunnel so the URL works off the machine — that is
-the one thing in Skram that talks to a third party, it needs
-`NGROK_AUTHTOKEN`, and `--local` never does it. `--local` listens on
+the one thing in Skram that talks to a third party, it needs your ngrok
+authtoken (`NGROK_AUTHTOKEN`, or ngrok's own config file), and `--local` never
+does it. `--local` listens on
 `127.0.0.1` and prints a `http://127.0.0.1:<port>` URL, so it opens only in a
 browser on the same machine; other machines on your network cannot reach it,
 and it prints no QR code.
+
+## The Visual on another screen
+
+`skram tui`'s Visual tab draws this machine at work. `skram visual` serves what
+that picture is drawn from as one small JSON document, the Visual document, so
+that another screen can draw it too.
+
+```bash
+skram visual                 # serve it in the background, on port 8485
+skram visual --local         # this machine only: 127.0.0.1, not on the tailnet
+skram visual --port 9000     # a port other than 8485
+skram visual --at-login      # also start it at each login (macOS)
+skram visual status          # whether it runs, where it listens, when it was last asked
+skram visual stop            # stop it, and no longer start it at login
+```
+
+The document is at `GET /v1/visual`, the only path there is. It holds the
+machine's name, its lanes, jobs and agents by name, and a version number in
+`schema`. It never holds a command line or your username.
+
+It listens on `127.0.0.1` and, unless you pass `--local`, on this machine's
+[Tailscale](https://tailscale.com) IPv4 address. There is no token and no
+tunnel: who on your tailnet may reach the port is for the tailnet's policy to
+say. It never listens on every interface and never has a public URL. If
+Tailscale is down at start, only this machine can reach the document and
+`status` says so; the address is looked for again every 15 seconds and served
+once it appears. An address that later changes needs `skram visual` again.
+
+The queue, the job records and the agents' transcripts are read only while
+somebody has asked for the document in the last 30 seconds. The first request
+after a pause reads them before it answers.
+
+Starting it detaches a child process and returns, stopping one already
+running. `status` and `stop` read `visual-state.json` in the data directory,
+and the child's own output goes to `visual.log` beside it. A change to
+`config.yaml` is picked up when you start it again. `skram doctor` has a line
+for it: whether it runs, where it listens, when it was last asked, and whether
+it starts at login.
+
+### Starting it at login
+
+It does not come back by itself after a reboot unless you ask:
+
+```bash
+skram visual --at-login              # with any of --port and --local
+```
+
+This installs a launchd agent,
+`~/Library/LaunchAgents/com.skramstudios.skram.visual.plist`, and starts the
+server through it. launchd then starts it at each login with the same flags,
+from the path of the `skram` you ran; if that file moves, run the command again.
+It starts at login, not at boot, so a Mac nobody logs in to does not serve it.
+While the agent is installed, a plain `skram visual` updates it to the flags you
+pass. The agent does not restart a server that dies. `skram visual stop` stops
+the server, unloads the agent and removes its file. launchd is part of macOS;
+elsewhere `--at-login` says it is not supported and changes nothing.
 
 ## The metrics stack
 
@@ -863,7 +1358,7 @@ archive.** `skram metrics up` runs `docker compose` against the first
 `monitoring/docker-compose.yml` it finds, looking in the data directory
 (`~/.local/share/skram/monitoring/docker-compose.yml`), then beside the
 binary, then in the directory you are standing in. An archive that carries
-only the binary, the licences, the completions, and the herdr plugin has none
+only the binary, the licenses, the completions, and the herdr plugin has none
 of those, so `up` starts nothing and fails with:
 
 ```text
@@ -942,5 +1437,5 @@ Elsewhere: the docs [index](README.md) lists every page, and the
 configuration key — `resource:` and `ephemeral:` above, and the two
 directories — has its entry in the [configuration reference](config.md), and
 an item that never starts is the first subject of
-[troubleshooting](troubleshooting.md). The same behaviour reached by an agent
+[troubleshooting](troubleshooting.md). The same behavior reached by an agent
 is on the [agent setup](agent-setup.md) and [MCP](mcp.md) pages.

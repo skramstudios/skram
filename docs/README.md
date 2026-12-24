@@ -2,7 +2,7 @@
 
 One job queue you and your coding agents share: one job at a time per shared resource, every run logged.
 
-![skram tui: a running job and its log, a target launched from the Launch tab, and a hold in the Queue tab](tui.gif)
+![skram tui: a running job and its log, a target launched from the Launch tab, a hold in the Queue tab, and the Visual tab's demo](tui.gif)
 
 These pages are written for someone who has only the binary, and each is published from the same release, so it describes the version you are running.
 
@@ -22,6 +22,8 @@ skram init --detect . --yes     # register its Makefile, Taskfile, justfile, or 
 skram run <target>              # enqueue one of the targets it found (add the project name outside its checkout)
 skram doctor                    # what this machine still needs
 ```
+
+An agent starts with `skram --skill`: the rules it needs, printed from the binary.
 
 ## Tour by problem
 

@@ -74,6 +74,20 @@ an hour:
 skram hold --reason "rebuilding the cluster by hand"
 ```
 
+A hold can also be on one lane. `skram status` then lists it under `Lane
+holds`, and `skram queue list` says so on each item it keeps waiting:
+
+```text
+Lane holds (this machine's queue only: a job sent here from another machine still runs):
+  lane cluster held by ui-eval until 15:10:00 (39m left): measuring the ui image
+```
+
+Only the owner's jobs start on that lane until then. The rest start by
+themselves when it ends, so there is nothing to lift. If its owner is gone and
+the lane is needed now, `skram release --lane cluster --force` lifts it. If it
+is your own hold and your jobs wait too, they were queued under another name:
+export the owner's name as `SKRAM_ACTOR` before `skram run`.
+
 ### 2. Is the queue draining?
 
 A drain is one-shot: the processor finishes the jobs it has and exits, and
@@ -116,9 +130,9 @@ So an item can be pending while other jobs run — that is correct, not stuck.
 
 ```text
 Running:
-  apps/build  J20260921_195625_3be1c0  (PID 64458, 1s elapsed)  by claude-code
+  apps/build  J20260921_195625_3be1c0  (PID 64458, 1s elapsed)  running  by claude-code
     Lane: kind-dev
-  api/build  J20260921_195625_9a07d4  (PID 64457, 1s elapsed)  by claude-code
+  api/build  J20260921_195625_9a07d4  (PID 64457, 1s elapsed)  running  by claude-code
     Lane: kind-staging
 
 Queue: 1 pending, 2 running, 0 completed, 0 failed
@@ -252,7 +266,7 @@ application — the fallback skram uses without it is usually silent.
 
 ```text
 [ok] notify: terminal-notifier (queued jobs notify on completion; herdr inside a session)
-[--] notify: terminal-notifier not on PATH; completion notifications use osascript, which macOS may not show
+[--] notify: terminal-notifier not on PATH; completion notifications use osascript, which macOS may not show (docs/notifications.md)
 [--] notify: disabled (SKRAM_NOTIFY=0); queued jobs will not notify on completion
 ```
 
@@ -294,10 +308,13 @@ stops rather than guess:
 Error: cwd matches projects apps and apps-staging; name one
 ```
 
-Name the project: `skram run apps build`. The same applies when the directory
-belongs to no project at all — a worktree away from the configured checkout,
-for instance. Naming the project always works, from anywhere; the job runs in
-the project's own directory either way, not in yours.
+Name the project: `skram run apps build`, or give the checkout's
+[`repos:`](config.md#repos) entry a `default:` so one of them wins there. A
+directory that belongs to no project at all is refused too, unless an active
+context is set. Naming the project always works, from anywhere. The job runs
+in the project's `path:`, unless you stand in another checkout of its repo,
+such as a worktree: then it runs there (see [running in another
+checkout](how-it-works.md#running-in-another-checkout--c)).
 
 ## After a failure
 
@@ -369,7 +386,7 @@ Then pass that directory on each job, with `HELM_REGISTRY_CONFIG` as well
 when the job uses helm (use the absolute path of the directory):
 
 ```bash
-skram run --runner studio api push --env DOCKER_CONFIG=/home/ci/.docker-jobs --env HELM_REGISTRY_CONFIG=/home/ci/.docker-jobs/config.json
+skram run --runner studio api push --env DOCKER_CONFIG=/Users/ci/.docker-jobs --env HELM_REGISTRY_CONFIG=/Users/ci/.docker-jobs/config.json
 ```
 
 ### Items sit in `waiting_for_runner`
@@ -417,13 +434,18 @@ fixes what precedes it.
 [ok] Data directory: /home/you/.local/share/skram/queue
 [ok] disk on this machine (the volume holding /home/you/.local/share/skram): 120GB free (preflight.min_free_disk 5GB)
 [ok] docker on this machine: OrbStack (context orbstack), up, 31GB free
+[ok] image store on this machine: containerd
+[--] maintenance: never ran here (skram maintain)
 [ok] notify: terminal-notifier (queued jobs notify on completion; herdr inside a session)
+[--] visual: not running; no at-login agent
 [--] herdr: installed, no running session
 [ok] apps: 4 target(s) via script (/home/you/dev/apps)
 [ok] apps-staging: 4 target(s) via script (/home/you/dev/apps)
 [!!] broken: script file not found: /home/you/dev/api/nope.sh
+[--] runners: none declared (skram runner add <name> --ssh <dest>)
 [--] /home/you/dev/apps: agent rules: /home/you/dev/apps/AGENTS.local.md missing
 [--] /home/you/dev/apps: agent rules: /home/you/dev/apps/CLAUDE.local.md missing
+[--] /home/you/dev/apps: agent rules: /home/you/dev/apps/.git/info/exclude line missing AGENTS.local.md
      run: skram agent install-rules
 
 1 issue(s) found.
@@ -472,29 +494,12 @@ and volumes (a `cluster-down` target, if the project has one), run
 `skram maintain` (`skram maintain --dry-run` shows what it would remove),
 or raise the engine's disk limit in its settings.
 
-### The Docker engine is down
+Two commands reclaim space, and `skram maintain` queues both as one job.
+Skram queues that job itself when a job would start with the disk below the
+[soft floor](config.md#a-soft-floor).
 
-A job that fails with reason `docker_down` never started: its project's
-`tools:` names `docker`, and the engine the `docker` program's current
-context reaches did not answer within 30 seconds. `reason_detail` names the
-machine, the context, and the engine's own error line. Skram has already
-[tried to start it once](config.md#starting-a-stopped-engine) when it is
-Docker Desktop or OrbStack and `preflight.start_docker` is not `false`;
-`reason_detail` then ends with the command it ran and how that ended.
-Start or restart the engine on that machine by hand (Docker Desktop,
-OrbStack, or the daemon), check it with `docker info`, then run the job
-again. Reaping cannot help: it needs the engine to answer.
-
-A job that had already started can fail with `docker_down` too: it printed
-that the engine stopped answering (`Cannot connect to the Docker daemon`,
-`Docker Desktop is unable to start`), and `reason_detail` is that line. The
-fix is the same. Neither reason says anything about the code.
-
-Two commands reclaim space, and neither is automatic on its own;
-`skram maintain` queues both as one job.
-
-**Old jobs.** Each job keeps three files forever until something removes
-them. `skram prune` removes job directories older than a cutoff — 30 days for
+**Old jobs.** Each job's directory stays until something removes it.
+`skram prune` removes job directories older than a cutoff — 30 days for
 completed jobs, 90 days for failed and killed ones by default — and then, when
 all job directories together are still over a size budget (10GB by default),
 the oldest completed jobs and then the oldest failed ones until they fit; see
@@ -510,9 +515,11 @@ skram prune --max-size 5GB
 
 **Docker images and build cache.** `skram reap` removes every image no
 container uses that is older than `reaper.unused_after` (24h by default),
-whatever its tag, then prunes the build cache of every running builder by age and to a cap, on the host Docker
-engine only: cluster runtimes and volumes are never touched. Images matching
-`reaper.keep` stay.
+whatever its tag, then prunes the build cache of every running builder by
+age and to a cap, then removes unused anonymous volumes and the unused images
+inside running KinD nodes. It works on the host Docker engine only: named
+volumes, running containers and remote registries are never touched. Images
+matching `reaper.keep` stay.
 
 ```bash
 skram reap --dry-run
@@ -546,6 +553,24 @@ skram maintain --dry-run
 skram maintain --json
 ```
 
+### The Docker engine is down
+
+A job that fails with reason `docker_down` never started: its project's
+`tools:` names `docker`, and the engine the `docker` program's current
+context reaches did not answer within 30 seconds. `reason_detail` names the
+machine, the context, and the engine's own error line. Skram has already
+[tried to start it once](config.md#starting-a-stopped-engine) when it is
+Docker Desktop or OrbStack and `preflight.start_docker` is not `false`;
+`reason_detail` then ends with the command it ran and how that ended.
+Start or restart the engine on that machine by hand (Docker Desktop,
+OrbStack, or the daemon), check it with `docker info`, then run the job
+again. Reaping cannot help: it needs the engine to answer.
+
+A job that had already started can fail with `docker_down` too: it printed
+that the engine stopped answering (`Cannot connect to the Docker daemon`,
+`Docker Desktop is unable to start`), and `reason_detail` is that line. The
+fix is the same. Neither reason says anything about the code.
+
 ## Environment variables
 
 These are the variables the released binary reads. Nothing here needs to be
@@ -556,15 +581,20 @@ set for normal use.
 | `SKRAM_ACTOR` | Names who enqueued, on every item and in `status`. Overrides the detection below. | unset | every command that enqueues, holds, or reports; the processor puts the item's actor back into the job's environment, so the job's own record names whoever asked for it |
 | `SKRAM_GUARD` | `0`, `false`, or `off` turns the guard off for that command, so a command line it would block runs instead. Any other value leaves the guard on. | unset (guard on) | the guard hook |
 | `SKRAM_HERDR` | Exactly `0` turns off herdr reporting — the row the processor keeps in each workspace's sidebar. Any other value leaves it on. | unset (on where herdr is installed) | the processor's herdr reporter, and `skram doctor` |
+| `SKRAM_MACHINE` | Names this computer for the recorded herdr-core terminal when `SKRAM_TERMINAL_MACHINE` is not set; used only inside a herdr-core terminal. Also the name the Visual tab of `skram tui` draws its scenery from, in any terminal. | unset (the name herdr-core gives this computer) | every command that enqueues, holds, or reports |
 | `SKRAM_NOTIFY` | Exactly `0` turns off job-end notifications, herdr and macOS alike. Any other value leaves them on. | unset (on) | the job-end notification, and `skram doctor` |
 | `SKRAM_REAP_DISABLE` | Exactly `1` skips the automatic reaps: the one inside a job matching `reaper.after_targets`, and the one the [preflight](config.md#reaping-once-before-failing) tries before failing a job on disk. `skram reap` run by hand is unaffected. Set on the machine that sends a job, it skips the job's reaps on the runner too. | unset (automatic reap on where configured) | the post-job reap, and the processor (the preflight's reap, and when it sends a job to a runner) |
-| `SKRAM_SSH` | The program every call to a [runner](runners.md) goes through, git's included, invoked as `<program> <destination> <command>`. | unset (`ssh`) | the processor, when it sends a job to a runner |
+| `SKRAM_SSH` | The program every call to a [runner](runners.md) goes through, git's included, invoked as `<program> <destination> <command>`. | unset (`ssh`) | everything that calls a runner: the processor when it sends a job, `runner check`, `doctor`, `reap --runner` |
+| `SKRAM_TERMINAL` | The herdr-core terminal id (`t6`) of whoever enqueued. Set for a job by the processor from its item, so the job's own record, and anything it enqueues, keeps the sender's terminal; read ahead of `HC_TERMINAL_ID`. | unset (`HC_TERMINAL_ID`) | every command that enqueues, holds, or reports |
+| `SKRAM_TERMINAL_MACHINE` | The machine `SKRAM_TERMINAL` is on, set beside it. Terminal ids repeat on every machine, so the pair is the address. | unset (`SKRAM_MACHINE`, else the name herdr-core gives this computer) | every command that enqueues, holds, or reports |
 
 When `SKRAM_ACTOR` is unset the actor is worked out from the environment the
 caller is already in, first match winning: `CLAUDECODE` or `CLAUDE_CODE` set
 gives `claude-code`; `CURSOR_TRACE_ID` or `CURSOR_AGENT` gives `cursor`;
 otherwise `USER`; otherwise `unknown`. Inside a herdr session
-`HERDR_WORKSPACE_ID` and `HERDR_SESSION` are recorded beside the name.
+`HERDR_WORKSPACE_ID` and `HERDR_SESSION` are recorded beside the name; inside
+a herdr-core terminal so are `HC_TERMINAL_ID` (as `terminal`) and the
+machine's name (as `terminal_machine`).
 
 Variables that are not skram's own but change what it does:
 `XDG_CONFIG_HOME` and `XDG_DATA_HOME` move the config file and the data

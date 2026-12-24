@@ -8,8 +8,8 @@ something is wrong, see [troubleshooting](troubleshooting.md).
 If one person at one terminal wants to queue shell commands, use
 [pueue](https://github.com/Nukesor/pueue). As a general job queue it has more
 in it than skram does: groups with their own parallelism, dependencies
-between tasks, delayed start, pause and resume, callbacks, per-task logs, and
-a daemon you can drive over the network. Skram has none of that.
+between tasks, delayed start, callbacks, and a daemon you can drive over the
+network. Skram has none of that.
 
 Two things skram treats as the point, which pueue does not set out to do:
 
@@ -78,7 +78,7 @@ and a second worktree does not make a second one. The symptom people report
 is always the same shape: two agents both took port 3000; you can only
 realistically run the app in one place. Orca has gone further than most at
 making that visible, with a panel of live ports and a per-worktree proxy, but
-its approach is to show and multiplex rather than to serialise. Skram is the
+its approach is to show and multiplex rather than to serialize. Skram is the
 other half: a lane per shared resource, so the second caller waits instead of
 colliding.
 
@@ -102,12 +102,12 @@ Practically, inside any worktree:
 ## Is the source available?
 
 No. Releases publish the binaries for macOS and Linux, the install script,
-the changelog, the licence and notices, and these pages. The source
+the changelog, the license and notices, and these pages. The source
 repository is not published.
 
 The binary is licensed under Apache-2.0: `LICENSE` and `NOTICE` ship in every
 release, and [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) carries the
-licences of the Go modules built into it.
+licenses of the Go modules built into it.
 
 ## Does it send anything anywhere?
 
@@ -116,7 +116,7 @@ check. Nothing in the binary makes an outbound request on its own — not at
 startup, not when a job ends, not ever. Your config file, your queue, and
 your job logs stay on your machines.
 
-Four parts of skram involve a network socket at all, and each of them only
+Five parts of skram involve a network socket at all, and each of them only
 when you ask for it:
 
 - **`skram dashboard`** with no `--local` opens a tunnel through
@@ -125,6 +125,11 @@ when you ask for it:
   for it. That is a real outbound connection to a third party, and it is the
   only one in the product. `skram dashboard --local` opens no tunnel and
   binds to this machine.
+- **`skram visual`** waits for requests on this machine and, unless started
+  with `--local`, on its Tailscale address. It answers with job, lane, agent,
+  and machine names, never command lines, and sends nothing of its own accord.
+  With `--at-login` it installs a launchd agent in your `~/Library/LaunchAgents`,
+  which `skram visual stop` removes.
 - **Checking the monitoring stack** (`skram metrics up` and `skram metrics
   status`) asks this machine's exporter for `/health` on `localhost`, to see
   whether it is answering. It goes to loopback and nowhere else.
@@ -181,7 +186,7 @@ Two machines still take turns on a resource, through a runner: a job one
 machine sends to another takes that resource's lease on the machine that
 has it, so it never overlaps a job queued there. See [Sharing a resource
 with the runner](runners.md#sharing-a-resource-with-the-runner). Without a
-runner, each machine serialises only its own callers.
+runner, each machine serializes only its own callers.
 
 ## Where do I report a problem?
 
