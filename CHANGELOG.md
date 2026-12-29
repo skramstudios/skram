@@ -3,6 +3,25 @@
 What changed in each skram release, for someone running the binary. Versions
 follow semver.
 
+## [0.27.0] — 2026-12-29
+
+The Visual tab has four themes: the race, the office, a harbor and a space war.
+Color in it now says who and where: each agent has a color of its own, and each
+lane a paler one that its jobs wear.
+
+### The Visual tab
+
+- The Visual has two more themes. The harbor is a bay: each Claude Code agent is a lighthouse, its subagents are small boats, and your jobs are cargo boats crossing to the quay. The space war is a fleet battle with your queue as the enemy. Agents are motherships and subagents fly beside them as wingmen. A running job is an enemy that advances under fire from one fighter in its sender's color. `t` on the Visual tab now turns through the race, the office, the harbor and the space war, and the pick is remembered; `skram tui --theme harbor` or `--theme spacewar` chooses one for a single run. `?` explains every mark.
+- Color now says who and where. Each agent has a color of its own, two agents in one repo included, and its subagents and the jobs it sent wear it. Each lane has a paler color of its own, shown in its row of the key and as an accent on its jobs. The accent is a band over the car in the race, the courier's cap in the office, the boat's cabin in the harbor and an enemy ship's guns and burn in the space war. A job no agent sent is silver.
+- Each theme has its own shades of the colors, to suit its art. What they mean is unchanged: green passed, red failed, amber is asking you, soft blue has finished, gray was killed.
+- The legend `?` opens shows each mark as it looks in the picture, whole and in its own colors, under headings: jobs, agents, subagents, the queue and you, the day's score, scenery. A wide pane shows all of it at once. A smaller one goes through it group by group, a page at a time.
+- `repos.<name>.color` no longer does anything, since color no longer belongs to a repo. A config that has it still loads, and `skram doctor` names each repo that does, so you can remove it.
+- The document `skram visual` serves is now `schema` 3: a job says its lane's color (`tint`) and the agent that sent it (`sender`), and its `color` is that agent's. A program that reads version 2 needs updating.
+
+### Fixed
+
+- `skram agent install-rules` no longer removes a repo's own `@AGENTS.md` line from `CLAUDE.md`, and no longer deletes a `CLAUDE.md` that held only that line. It took the line for a leftover of skram v0.9.x in every checkout, new worktrees included. The line now goes only together with the section v0.9.x wrote into that checkout's `AGENTS.md`.
+
 ## [0.26.0] — 2026-12-24
 
 `skram tui` is five tabs that fit any pane, and one of them is a picture of the

@@ -1291,7 +1291,6 @@ at least one path.
 | `paths:` | empty | checkouts on this machine. `~/` expands, `*`, `?`, and `[…]` match, and each path must be absolute. They identify a repo that has no origin, and they are the list `install-rules` and `doctor` walk |
 | `projects:` | empty | the projects that apply inside a checkout. Each must exist under `projects:`. A project whose `path:` is inside the checkout applies as well, without being listed |
 | `default:` | none | the project to pick when several apply. It must exist under `projects:` |
-| `color:` | worked out from the repo's name | the repo's color on the Visual tab of `skram tui`: `lime`, `cobalt`, `rose`, `cyan`, `magenta`, `jade`, or `violet`. Anything else is an error when the file loads, and the error lists the seven |
 
 What the block changes:
 
@@ -1419,7 +1418,9 @@ skyline and the trees. The same name always gives the same scenery.
 
 `accent:` replaces the scenery's accent color, for two machines that look too
 much alike: in the race the line of the horizon and the marks beside the road, in
-the office the machine's name. The sky and the sun stay, and so do the colors that mean
+the office the machine's name, in the harbor only the fireworks and the blimp,
+and in the space war the haze behind your side and the fireworks. The sky and the
+sun stay, and so do the colors that mean
 something, such as a lane's, a pass and a failure. Write it as `'#rrggbb'`, in
 quotes, because `#` starts a comment in YAML. Anything else is an error when
 the file loads. It takes effect the next time `skram tui` starts. Unset by

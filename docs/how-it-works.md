@@ -939,7 +939,7 @@ wrap to the pane.
 | `1` Jobs | the running jobs (they scroll past about a third of the tab), the selected job's log as it is written, and the last three finished; `l` opens a log that output names as `(log: <path>)` |
 | `2` History | every finished job, the last to finish first; type to filter, a failed job's reason on its row (shortened in a narrow pane), `Enter` for its log |
 | `3` Queue | what waits and who sent it, and a line per lane that is held (owner, time left, reason) or has `lane_values_shown:` values (each `KEY=value`, the job that wrote it and its checkout); reorder, remove, drain; `h` holds one lane or all of them, `r` releases |
-| `4` Visual | the same machine as a picture, a race or an office (below) |
+| `4` Visual | the same machine as a picture: a race, an office, a harbor or a space war (below) |
 | `5` Launch | pick a project, a target and its arguments, and queue it |
 
 Launch's args field takes what `skram run` takes after the target: `--env`,
@@ -955,9 +955,10 @@ target into another one (`db` with `reset`, beside a `db-reset`).
 
 ## The TUI's Visual tab
 
-A picture of the machine at work, in any size of pane, in one of two themes: the
-race, on a road at dusk, or the office, one open floor. It shows and does
-nothing else: no key on it changes the queue.
+A picture of the machine at work, in any size of pane, in one of four themes. The
+race is a road at dusk, the office one open floor, the harbor a bay of
+lighthouses and boats, and the space war a fight with your queue as the enemy
+fleet. It shows and does nothing else: no key on it changes the queue.
 
 `t` on the Visual tab turns to the next theme, in full screen too, and Skram
 remembers the pick on this machine (`tui-state.json` in its data directory,
@@ -965,9 +966,38 @@ remembers the pick on this machine (`tui-state.json` in its data directory,
 single run, which neither reads nor changes the remembered pick:
 
 ```bash
-skram tui --visual --theme office
 skram tui --visual --theme race
+skram tui --visual --theme office
+skram tui --visual --theme harbor
+skram tui --visual --theme spacewar
 ```
+
+### Colors
+
+Color says who and where, by the same rules in all four themes.
+
+- **An agent** has a color of its own, two agents in one repo included. Its
+  subagents and the jobs it sent wear it. In the space war, a job's sender shows
+  on the fighter that takes the job on. A job no agent sent, from a shell or by
+  Skram itself, is silver, and so is every job with `agents.transcripts: false` in the [config](config.md).
+  A new job is silver for a few seconds, until Skram has read which agent sent
+  it.
+- **A lane** has a paler color of its own, the same whoever sent the job. Its row
+  in the key wears it, and so does an accent on its jobs. A failed or killed job
+  shows only how it ended. The accent is:
+  - in the race, the band over a car (the tail, on the smallest car)
+  - in the office, a courier's cap
+  - in the harbor, a cargo boat's cabin
+  - in the space war, an enemy ship's guns and burn
+- **Green** is a pass and **red** a failure. **Amber** is an open question and
+  nothing else. **Soft blue** is an agent that has just finished, and **gray** a
+  killed job or an agent long finished.
+
+An agent's color is its hue, a lane's paler one its tint. Each theme paints
+these in shades of its own, and what a color means stays the same. There are
+seven hues for agents and eight tints for lanes, so with more of either some
+share one. On a 256-color terminal two agents, or two lanes, may look alike once
+there are more than five.
 
 ### The race
 
@@ -1010,14 +1040,6 @@ The road is seen from the side.
   pack or out ahead like any job.
 - **A delivery scooter** that pulls up below a building is your own prompt to
   that agent. Skram reads only when you sent it, never what it said.
-- **Colors** go by repo, a worktree counting as its repo: an agent's building and
-  the cars of the jobs it sent share one color, whichever project the jobs are
-  of. Each lane is its own shade of that color, and so is its row in the key. A
-  job no agent sent, from a shell or by Skram itself, is silver in every lane,
-  and so is every job with `agents.transcripts: false`. A new job is silver for
-  a few seconds, until Skram has read which agent sent it. A repo's color comes
-  from its name, or from [`color:`](config.md#repos) in the config. There are
-  seven, so with more repos some share one.
 - **Buildings** are Claude Code agents working on this machine, each under its
   name. A lit window is a running subagent, and the brightest one a skill in
   use; a short pane has no windows. A few dim windows that stand for nothing go
@@ -1110,7 +1132,7 @@ by the same rules for colors, names, times and what counts as more than fit.
   at one. A lit monitor is a tool call open, and an open book on an agent's desk
   is a skill in use.
 - **Jobs** are parcels, each carried by a gray courier, in the color of the agent
-  that sent it and the shade of its lane. Waiting ones stand in a group by the
+  that sent it. Waiting ones stand in a group by the
   water cooler, the next to start nearest the floor. A running job's courier
   crosses the floor to the elevator, as far along as the job is through its
   usual duration, and one past it waits at the doors. One sent to a runner stays
@@ -1134,7 +1156,7 @@ by the same rules for colors, names, times and what counts as more than fit.
 - **In the windows**, the train, the plane, the fireworks and the blimp mean what
   they mean in the race, where the windows are tall enough to show them.
 - **After hours**, once nothing has run or waited for an hour, the desk lamps go
-  off, the city lights up, a guard walks the floor with a torch, and one dim line
+  off, the city lights up, a guard walks the floor with a flashlight, and one dim line
   names the last job. While the machine is quiet, somebody may come to water the
   plants. The plants and the fish tank mean nothing.
 - **The paint** on the walls and the floor is the machine's own, worked out from
@@ -1154,12 +1176,114 @@ As a pane narrows, the way in and the elevator leave the back wall for its
 sides, the elevator's doors shrink, and then the shelves, the whiteboard and the
 water cooler go.
 
-### In both themes
+### The harbor
+
+A bay, seen from a raised angle, with the machine's sky and a far town along the
+top. It shows the same jobs and agents as the race, by the same rules for colors,
+names, times and what counts as more than fit.
+
+- **A lighthouse** on the far shore is one Claude Code agent, painted in its
+  own color, its name over it. The lamp, and the path of light it lays down
+  the water, say how the agent is doing: green, dim green, soft blue, then gray
+  and out, as in the race. The lamp turns while the agent runs a tool itself. An
+  open question is the amber disc with the "cool S" over the lighthouse.
+- **A window** in a lighthouse is a subagent, and a white gallery a skill in use.
+- **Small boats** are the subagents again, each with a flag in its agent's color:
+  a sailboat is `Explore`, a raft with a mast `Plan`, a pilot boat a reviewer, a
+  fishing boat `general-purpose`, and a speedboat any other type. One is brisk
+  while a tool call is open and drifts while it waits.
+- **Cargo boats** are jobs, in the color of the agent that sent them. Waiting ones lie at anchor behind the breakwater on the left,
+  the next to start nearest the open water. A running one crosses to the quay, as
+  far along as the job is through its usual duration, and one past it stands off
+  the quay. A job that passed comes in under a green lamp on the crane.
+- **A red boat**, listing, is a failed job: a lifeboat runs to it, then a tug holds
+  it at the back of the anchorage for as long as the race's tow truck would. A
+  gray one was stopped, and drifts out.
+- **A line of floats** across the anchorage, with a patrol boat by it, is a held
+  queue, and **striped buoys** off the quay a draining one.
+- **A dredger** is a maintenance job, and **a rowboat with a mail flag** your own
+  prompt to that agent.
+- **The containers** on the quay are today's score, one a pass, fewer after a
+  failure. **The notice board** steps through the last few finished jobs, framed
+  green or red.
+- **In the sky**, the train, the plane, the fireworks and the blimp mean what they
+  mean in the race.
+- **The swell** runs faster the more is running. Gulls and a dolphin come only
+  while the machine is quiet, and mean nothing else.
+- **At night**, once nothing has run or waited for an hour, the moon is up, a
+  watchman rows by with a lantern, and one dim line names the last job.
+
+A smaller pane gives these up in turn: the gulls, the dolphin, the watchman and
+what passes in the sky; the containers and the notice board; the far town; the
+lighthouses, down to their lamps; the names.
+
+### The space war
+
+Two fleets face each other across your line: yours on the left, the enemy's on
+the right. In a tall pane yours is along the bottom and the enemy comes down. It shows the same
+jobs and agents as the race, by the same rules for names, times and what counts
+as more than fit.
+
+- **The station** is this machine, with its name.
+- **A mothership** is one Claude Code agent, in its own color, its name under it.
+  Its lamp and running lights say how the agent is doing: green, dim green, then
+  soft blue, as in the race, and the whole hull turns gray once it has long
+  finished. It burns astern while the agent runs a tool itself. An open question
+  is the amber disc with the "cool S" beside it.
+- **A lit bay** on a mothership is a subagent, and the white mark at its bow a
+  skill in use.
+- **Wingmen** are the subagents again, flying in formation with their
+  mothership: a scout with a dish is `Explore`, a survey craft `Plan`, a lens
+  craft a reviewer, a shuttle `general-purpose`, and a pod any other type. One is
+  brisk while a tool call is open and drifts while it waits. A reviewer at work
+  keeps by one of its agent's fighters. No wingman fires at a job.
+- **Enemy ships** are jobs, one each. Those of one lane wait in a group of their
+  own, the next to start nearest your side, and more than fit become a number.
+- **A fighter** takes on each running job. It flies from the mothership of the
+  agent that sent the job, in its color, or else from the station, in silver.
+- **A running job's** enemy advances on your line under that fighter's fire, as
+  far as the job is through its usual duration. Past that it presses the line. A job sent to a runner stays at the back of its group until it runs
+  there.
+- **A burst** with green corners is a pass.
+- **An enemy that breaks through** is a failed job: it hits the mothership of the
+  agent that sent it, or the station for a job no agent sent, and the hit shows red.
+  A white medic shuttle comes, then a tug holds the wreck at the back of its
+  lane's group for as long as the race's tow truck would. An agent's job whose
+  mothership is not on screen strikes no hull.
+- **A gray enemy** that withdraws is a job that was killed.
+- **A shield wall** between the fleets, with a patrol cruiser by it, is a held
+  queue, while running jobs go on. **Striped beacons** where the enemy arrives
+  are a draining one.
+- **A salvage ship** is a maintenance job (`skram maintain`), and **a white capsule** flying to a
+  mothership your own prompt to that agent.
+- **The green marks** are today's score, one a pass, fewer after a failure. **The
+  framed board** steps through the last few finished jobs, framed green or red.
+- **The key** is the race's: a row a lane, and a row an agent.
+- **In the sky**, a comet and a satellite are the race's train and plane, and a
+  hauler towing the machine's name is its blimp. Fireworks mean what they mean
+  there.
+- **The stars** drift faster the more is running. A tumbling rock crosses only
+  while the machine is quiet, and means nothing else.
+- **A quiet front**, once nothing has run or waited for an hour: the sun is
+  eclipsed to a thin crown, a drone patrols, and one dim line names the last job.
+- **The haze** behind your side is the machine's own, worked out from its name;
+  `tui.visual.accent` in the [config](config.md) changes its color.
+
+A smaller pane gives these up in turn:
+
+1. The rock.
+2. What passes in the sky.
+3. The green marks and the framed board.
+4. The sun.
+5. The lit bays and the skill's mark.
+6. The names.
+
+### In every theme
 
 `?` on the Visual tab opens its legend: what each mark and color means. A pane
-too small for all of it splits it into pages, the marks that matter most first:
-`?` turns the page, and closes the legend after the last one. `Esc` or any other
-key closes it at once.
+too small for all of it splits it into pages, in order and group by group, jobs
+first: `?` turns the page, and closes the legend after the last one. `Esc` or
+any other key closes it at once.
 
 `f` shows the picture full screen, with no tab bar and no footer; `f` or `Esc`
 brings them back, and `q` quits. The number keys, `Tab` and `Ctrl`+arrows still
